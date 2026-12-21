@@ -258,8 +258,26 @@ public class NodeMetadataService : INodeMetadataService
                 Pricing.StoragePerGbPerHour, Pricing.GpuVramPerGbPerHour);
         }
 
-        // Discover public IP
-        PublicIp = await DiscoverPublicIpAsync(ct);
+        // Public IP: an operator-pinned address wins over discovery. Useful for a host
+        // with several addresses, and for test environments where api.ipify.org would
+        // report the wrong network. settings.json "public_ip" overrides Node:PublicIp.
+        // A value that is not an IP address is a configuration error: fail closed
+        // rather than register under an address nothing can reach.
+        var pinnedPublicIp = _configuration["public_ip"] ?? _configuration["Node:PublicIp"];
+        if (!string.IsNullOrWhiteSpace(pinnedPublicIp))
+        {
+            if (!System.Net.IPAddress.TryParse(pinnedPublicIp.Trim(), out _))
+            {
+                throw new InvalidOperationException(
+                    $"Configured public IP '{pinnedPublicIp}' (public_ip / Node:PublicIp) is not a valid IP address.");
+            }
+            PublicIp = pinnedPublicIp.Trim();
+            _logger.LogInformation("Using configured public IP {PublicIp}", PublicIp);
+        }
+        else
+        {
+            PublicIp = await DiscoverPublicIpAsync(ct);
+        }
 
         // Inventory is pushed in by ResourceDiscoveryService.GetInventoryCachedAsync once
         // discovery has produced one. A pull-based task used to sit here and never ran —

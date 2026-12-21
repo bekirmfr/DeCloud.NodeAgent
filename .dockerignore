@@ -1,0 +1,15 @@
+# Keeps build output, git history and local settings out of docker build contexts.
+.git
+**/bin
+**/obj
+**/node_modules
+**/.vs
+**/.vscode
+**/*.user
+**/appsettings.Development.json
+**/appsettings.Production.json
+**/secrets.json
+**/*.env
+**/.env*
+releases/
+docs/

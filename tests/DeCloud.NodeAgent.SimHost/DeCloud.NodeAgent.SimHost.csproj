@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Test-only host for the local test environment. It runs the REAL NodeAgent
+    (unchanged Program.cs, controllers, heartbeat, command processing, SQLite state)
+    with the hypervisor, networking and hardware probes replaced by in-memory fakes.
+
+    This project is never published by release.yml, which publishes only
+    src/DeCloud.NodeAgent. Released node binaries contain none of this code.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>DeCloud.NodeAgent.SimHost</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DeCloud.NodeAgent\DeCloud.NodeAgent.csproj" />
+  </ItemGroup>
+
+</Project>
