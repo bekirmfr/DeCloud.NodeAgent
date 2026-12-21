@@ -13,6 +13,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeCloud.NodeAgent.Tests", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeCloud.Shared", "..\Decloud.Shared\DeCloud.Shared.csproj", "{F1F2DDAC-B8BB-6651-CB02-F570F3434BB8}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{1356CAA0-15E2-4F6E-B4CE-F95266CC66C2}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeCloud.NodeAgent.SimHost", "tests\DeCloud.NodeAgent.SimHost\DeCloud.NodeAgent.SimHost.csproj", "{A0E1E89C-8D3A-4754-B306-3F3132D57545}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -83,8 +87,23 @@ Global
 		{F1F2DDAC-B8BB-6651-CB02-F570F3434BB8}.Release|x64.Build.0 = Release|Any CPU
 		{F1F2DDAC-B8BB-6651-CB02-F570F3434BB8}.Release|x86.ActiveCfg = Release|Any CPU
 		{F1F2DDAC-B8BB-6651-CB02-F570F3434BB8}.Release|x86.Build.0 = Release|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Debug|x64.Build.0 = Debug|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Debug|x86.Build.0 = Debug|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Release|x64.ActiveCfg = Release|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Release|x64.Build.0 = Release|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Release|x86.ActiveCfg = Release|Any CPU
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{A0E1E89C-8D3A-4754-B306-3F3132D57545} = {1356CAA0-15E2-4F6E-B4CE-F95266CC66C2}
 	EndGlobalSection
 EndGlobal
