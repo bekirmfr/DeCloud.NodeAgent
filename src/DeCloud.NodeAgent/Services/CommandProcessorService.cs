@@ -628,7 +628,16 @@ public class CommandProcessorService : BackgroundService
         await manager.SetComplianceHoldAsync(vmId, false, ct);
         _logger.LogInformation("Starting VM {VmId}", vmId);
         var result = await manager.StartVmAsync(vmId, ct);
-        return result.Success;
+        if (!result.Success)
+        {
+            // Throw so ProcessCommandAsync's catch acks Success=false WITH the reason
+            // (same pattern as CreateVm's TERMINAL: marker). The "CODE: message" form
+            // lets the orchestrator act on NOT_FOUND, which means this node no longer
+            // has the VM; any other code is a failure it may retry.
+            throw new InvalidOperationException(
+                $"{result.ErrorCode ?? "START_FAILED"}: {result.ErrorMessage ?? "start failed"}");
+        }
+        return true;
     }
 
     private async Task<(bool success, string? data)> HandleScanVmAsync(string payload, CancellationToken ct)
