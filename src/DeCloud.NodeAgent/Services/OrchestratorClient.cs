@@ -1098,7 +1098,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             ObligationHealth: heartbeat.ObligationHealth,
             SystemTemplateVersions: await _systemVmService.GetTemplateRevisionsAsync(ct),
             AgentVersion: _nodeState.AgentVersion,
-            SettingsHash: heartbeat.SettingsHash
+            SettingsHash: heartbeat.SettingsHash,
+            VmsListedAt: heartbeat.VmsListedAt
         );
     }
 

@@ -31,6 +31,8 @@ public class Heartbeat
     public NodeStatus Status { get; set; }
     public ResourceSnapshot Resources { get; set; } = new();
     public List<VmSummary> ActiveVms { get; set; } = new();
+    /// <summary>When ActiveVms was read from the VM manager (UTC, this node's clock).</summary>
+    public DateTime? VmsListedAt { get; set; }
     public int SchedulingConfigVersion { get; set; } = 0;
     public CgnatNodeInfo? CgnatInfo { get; set; }
 

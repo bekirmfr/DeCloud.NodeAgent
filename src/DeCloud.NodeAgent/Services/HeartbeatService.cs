@@ -109,7 +109,10 @@ public class HeartbeatService : BackgroundService
             // Get current resource snapshot
             var snapshot = await _resourceDiscovery.GetCurrentSnapshotAsync(ct);
 
-            // Get all active VMs with detailed information
+            // Get all active VMs with detailed information. Note the time first:
+            // a VM created after this read is missing from this heartbeat, and the
+            // orchestrator uses VmsListedAt to avoid treating it as gone.
+            var vmsListedAt = DateTime.UtcNow;
             var allVms = _vmManager.GetAllVms();
             var activeVms = allVms
                 .Where(vm => vm.Status != VmStatus.Deleted)
@@ -253,6 +256,7 @@ public class HeartbeatService : BackgroundService
                 Status = _nodeState.Status,
                 Resources = snapshot,
                 ActiveVms = vmSummaries,
+                VmsListedAt = vmsListedAt,
                 SchedulingConfigVersion = _nodeState.SchedulingConfig?.Version ?? 0,
                 CgnatInfo = cgnatInfo,
                 ObligationHealth = await BuildObligationHealthAsync(ct),
