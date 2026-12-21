@@ -202,6 +202,8 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
         lock (_vms) return Task.FromResult(_vms.TryGetValue(vmId, out var vm) ? vm : null);
     }
 
+    public bool IsVmListComplete => _loaded.Task.IsCompleted;
+
     public IReadOnlyCollection<VmInstance> GetAllVms(VmRole? vmRole = null, VmStatus? vmState = null)
     {
         lock (_vms)
