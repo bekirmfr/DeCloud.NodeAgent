@@ -1,0 +1,47 @@
+# CI for DeCloud.NodeAgent: unit tests, then the stack tests from
+# DeCloud.Orchestrator with this commit's agent running as the simulated nodes.
+# The Orchestrator and Shared are taken at their default branches.
+
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:   # manual re-run from the Actions tab
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Project files expect Shared as a sibling folder named Decloud.Shared.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: DeCloud.NodeAgent
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bekirmfr/DeCloud.Shared
+          path: Decloud.Shared
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build
+        run: dotnet build DeCloud.NodeAgent/DeCloud.NodeAgent.sln
+      - name: Unit tests
+        run: dotnet test DeCloud.NodeAgent/tests/DeCloud.NodeAgent.Tests --no-build
+
+  stack-tests:
+    needs: unit-tests
+    uses: bekirmfr/DeCloud.Orchestrator/.github/workflows/stack-tests.yml@master
+    with:
+      nodeagent_ref: ${{ github.sha }}
