@@ -112,7 +112,10 @@ public class HeartbeatService : BackgroundService
             // Get all active VMs with detailed information. Note the time first:
             // a VM created after this read is missing from this heartbeat, and the
             // orchestrator uses VmsListedAt to avoid treating it as gone.
-            var vmsListedAt = DateTime.UtcNow;
+            // VmsListedAt is only sent once the VM manager has loaded every VM; it
+            // tells the orchestrator the list is complete, so a VM absent from it
+            // (even from an empty list) is really gone. Until then, null.
+            DateTime? vmsListedAt = _vmManager.IsVmListComplete ? DateTime.UtcNow : null;
             var allVms = _vmManager.GetAllVms();
             var activeVms = allVms
                 .Where(vm => vm.Status != VmStatus.Deleted)

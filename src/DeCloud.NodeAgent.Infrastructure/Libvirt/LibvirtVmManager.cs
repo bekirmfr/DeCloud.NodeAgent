@@ -1629,6 +1629,8 @@ public class LibvirtVmManager : IVmManager
         return Task.FromResult(vm);
     }
 
+    public bool IsVmListComplete => _initialized;
+
     public IReadOnlyCollection<VmInstance> GetAllVms(VmRole? vmRole = null, Shared.Enums.VmStatus? vmState = null)
     {
         lock (_vms)

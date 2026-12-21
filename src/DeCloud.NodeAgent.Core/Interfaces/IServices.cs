@@ -67,6 +67,12 @@ public interface IVmManager
     
     Task<VmInstance?> GetVmAsync(string vmId, CancellationToken ct = default);
     IReadOnlyCollection<VmInstance> GetAllVms(VmRole? vmRole = null, Shared.Enums.VmStatus? vmState = null);
+    /// <summary>
+    /// True once the manager has loaded every VM this node owns, so GetAllVms is the
+    /// complete list. Before that (just after an agent restart) an empty list means
+    /// "not loaded yet", not "no VMs".
+    /// </summary>
+    bool IsVmListComplete { get; }
     IReadOnlyCollection<VmInstance> GetSystemVms(Shared.Enums.VmStatus? vmState = null);
     IReadOnlyCollection<VmInstance> GetRunningVms();
     VmInstance? GetRunningSystemVm(VmRole? vmRole = null);
