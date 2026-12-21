@@ -324,9 +324,11 @@ public class VmRepository : IDisposable
     }
 
     /// <summary>
-    /// Load a specific VM by ID
+    /// Load a specific VM by ID. By default a read error is logged and reported as
+    /// null (absent). Pass throwOnError when the caller must tell "no such VM" apart
+    /// from "could not read the database" (e.g. before answering NOT_FOUND).
     /// </summary>
-    public async Task<VmInstance?> LoadVmAsync(string vmId)
+    public async Task<VmInstance?> LoadVmAsync(string vmId, bool throwOnError = false)
     {
         await _lock.WaitAsync();
         try
@@ -345,7 +347,7 @@ public class VmRepository : IDisposable
 
             return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!throwOnError)
         {
             _logger.LogError(ex, "Failed to load VM {VmId} from database", vmId);
             return null;

@@ -183,6 +183,9 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
 
     private async Task<VmOperationResult> Transition(string vmId, Func<VmInstance, VmOperationResult> change)
     {
+        // Like the libvirt manager's InitializeAsync gate: until the persisted list is
+        // loaded, "not in _vms" does not mean the VM is gone, so NOT_FOUND would be a lie.
+        await _loaded.Task;
         VmInstance? vm;
         VmOperationResult result;
         lock (_vms)

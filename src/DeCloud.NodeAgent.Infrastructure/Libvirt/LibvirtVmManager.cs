@@ -1248,26 +1248,45 @@ public class LibvirtVmManager : IVmManager
 
         if (!_vms.TryGetValue(vmId, out var instance))
         {
-            // Try to recover from database
-            instance = await _repository.LoadVmAsync(vmId);
+            // NOT_FOUND is a definitive answer: the orchestrator treats it as "this node
+            // no longer has the VM" and stops restarting it here. So it is only given
+            // when both lookups really ran and came back empty. A database or libvirt
+            // error throws or fails with its own code instead (fail closed).
+            instance = await _repository.LoadVmAsync(vmId, throwOnError: true);
             if (instance != null)
             {
                 _vms[vmId] = instance;
                 _logger.LogInformation("Recovered VM {VmId} from database", vmId);
             }
-            else if (await VmExistsAsync(vmId, ct))
+            else
             {
-                instance = await ReconstructVmInstanceAsync(vmId, ct);
-                if (instance != null)
+                var listResult = await _executor.ExecuteAsync("virsh", "list --all --uuid", ct);
+                if (!listResult.Success)
                 {
-                    _vms[vmId] = instance;
-                    await _repository.SaveVmAsync(instance);
+                    return VmOperationResult.Fail(vmId,
+                        $"Could not list libvirt domains: {listResult.StandardError.Trim()}",
+                        "LIBVIRT_UNAVAILABLE");
                 }
-            }
 
-            if (instance == null)
-            {
-                return VmOperationResult.Fail(vmId, "VM not found", "NOT_FOUND");
+                var definedInLibvirt = listResult.StandardOutput
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Any(line => string.Equals(line.Trim(), vmId, StringComparison.OrdinalIgnoreCase));
+
+                if (!definedInLibvirt)
+                {
+                    return VmOperationResult.Fail(vmId, "VM not found", "NOT_FOUND");
+                }
+
+                instance = await ReconstructVmInstanceAsync(vmId, ct);
+                if (instance == null)
+                {
+                    return VmOperationResult.Fail(vmId,
+                        "VM is defined in libvirt but could not be reconstructed",
+                        "RECONSTRUCT_FAILED");
+                }
+
+                _vms[vmId] = instance;
+                await _repository.SaveVmAsync(instance);
             }
         }
 
