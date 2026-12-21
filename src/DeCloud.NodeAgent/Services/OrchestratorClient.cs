@@ -852,7 +852,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
                     _httpClient.DefaultRequestHeaders.Authorization =
                         new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _apiKey);
 
-                    _logger.LogInformation($"✓ Node ID ({_nodeId}) and API key ({_apiKey}) received and authorization header is configured");
+                    // Never log the API key: it is the node's bearer credential.
+                    _logger.LogInformation("✓ Node ID ({NodeId}) and API key received; authorization header is configured", _nodeId);
 
                     _orchestratorPublicKey = registrationResponse.OrchestratorWireGuardPublicKey ?? throw new ArgumentNullException(nameof(registrationResponse.OrchestratorWireGuardPublicKey));
                     await SaveOrchestratorPublicKeyAsync(_orchestratorPublicKey, ct);
