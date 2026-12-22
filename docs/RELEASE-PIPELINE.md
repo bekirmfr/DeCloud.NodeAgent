@@ -197,7 +197,7 @@ git checkout master
 git pull
 
 # 2. Sign and push the tag
-git tag -s vX.Y.Z -m "Release vX.Y.Z — short description"
+git tag -s vX.Y.Z -m "Short description of what changed"   # becomes the release title
 git tag -v vX.Y.Z          # local sanity check
 git push origin vX.Y.Z
 
@@ -313,7 +313,7 @@ old tag and re-create it on the new commit**:
 git push --delete origin vX.Y.Z-rc1
 git tag -d vX.Y.Z-rc1
 git pull
-git tag -s vX.Y.Z-rc1 -m "..."
+git tag -s vX.Y.Z-rc1 -m "Short description of what changed"
 git push origin vX.Y.Z-rc1
 ```
 
