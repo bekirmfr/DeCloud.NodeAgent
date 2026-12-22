@@ -6,6 +6,10 @@ using DeCloud.NodeAgent.SimHost;
 // (OrchestratorClient:BaseUrl, Node:PublicIp, Node:Name, ...) plus the Sim section.
 // =============================================================================
 
+// `local-call METHOD PATH [BODY]`: what the decloud CLI does on a real node.
+if (args.Length > 0 && args[0] == "local-call")
+    return await LocalCall.RunAsync(args[1..]);
+
 var config = new ConfigurationBuilder()
     .AddEnvironmentVariables()
     .AddCommandLine(args)
