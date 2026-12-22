@@ -168,7 +168,7 @@ public sealed class SimulatedReplication : BackgroundService
                     changedBlockCids: chunks.Values.Distinct().ToList(),
                     blockCount: chunks.Count, blockSizeKb: BlockSizeKb,
                     totalBytes: (long)chunks.Count * BlockSizeKb * 1024,
-                    replicationFactor: vm.Spec.ReplicationFactor, chunkMap: chunks, ct: ct))
+                    replicationFactor: vm.Spec.ReplicationFactor, chunkMap: chunks, ct: ct) != null)
             {
                 _reported.Add(vm.VmId);
                 _logger.LogInformation("Sim: reported {Count} different blocks for VM {VmId}", _sim.VmDiskBlocks, vm.VmId);
