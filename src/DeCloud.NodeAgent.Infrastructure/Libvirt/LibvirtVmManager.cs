@@ -243,6 +243,16 @@ public class LibvirtVmManager : IVmManager
                                 "VM {VmId} is Failed (health check) but libvirt reports Running — preserving Failed",
                                 vmId);
                         }
+                        // A graceful stop was asked for (virsh shutdown) and the guest is
+                        // still shutting down: libvirt reports "running" until it powers
+                        // off, often for a minute or more. That is Stopping, not Running;
+                        // libvirt's "shut off" ends it.
+                        else if (vm.Status == VmStatus.Stopping && actualState == VmStatus.Running)
+                        {
+                            _logger.LogDebug(
+                                "VM {VmId} is shutting down but libvirt still reports Running — preserving Stopping",
+                                vmId);
+                        }
                         else
                         {
                             _logger.LogInformation("VM {VmId} state changed: {OldState} -> {NewState}",
