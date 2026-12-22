@@ -1,4 +1,7 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using DeCloud.NodeAgent.Core.Interfaces.State;
 
 namespace DeCloud.NodeAgent.Security;
 
@@ -30,6 +33,8 @@ public sealed class AllowCallersAttribute(AgentCaller callers) : Attribute
 
 /// <summary>
 /// Refuses (403) every request whose caller the endpoint doesn't declare.
+/// A caller from the network counts as the orchestrator only with this node's
+/// agent key (<see cref="KeyHeader"/>); without it, it is no caller at all.
 /// Fail closed: an unknown caller or an undeclared endpoint gets nothing more
 /// than this machine would.
 /// </summary>
@@ -48,11 +53,16 @@ public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCal
     /// <summary>The host's own address on that bridge.</summary>
     private static readonly IPAddress BridgeHost = IPAddress.Parse("192.168.122.1");
 
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, INodeStateService nodeState)
     {
         var allowed = context.GetEndpoint()?.Metadata.GetMetadata<AllowCallersAttribute>()?.Callers
                       ?? AgentCaller.Local;
         var caller = Classify(context.Connection.RemoteIpAddress);
+        if (caller == AgentCaller.Orchestrator &&
+            !KeyMatches(context.Request.Headers[KeyHeader].ToString(), nodeState.AgentKey))
+        {
+            caller = AgentCaller.None;
+        }
 
         if ((allowed & caller) == 0)
         {
@@ -65,6 +75,14 @@ public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCal
         }
 
         await next(context);
+    }
+
+    /// <summary>Constant-time check of a presented key. No expected key: no match.</summary>
+    public static bool KeyMatches(string? presented, string? expected)
+    {
+        if (string.IsNullOrEmpty(presented) || string.IsNullOrEmpty(expected)) return false;
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(presented), Encoding.UTF8.GetBytes(expected));
     }
 
     public static AgentCaller Classify(IPAddress? remote)

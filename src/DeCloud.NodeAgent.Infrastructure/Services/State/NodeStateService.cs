@@ -24,6 +24,7 @@ public class NodeStateService : INodeStateService
     private AuthenticationState _authState = AuthenticationState.NotAuthenticated;
     private bool _isDiscoveryComplete = false;  // Explicit tracking
     private bool _isSchedulingReady = false;
+    private string? _agentKey;
     private bool _isOrchestratorReachable;  // Explicit tracking
     private bool _isInternetReachable;  // (not exposed yet)
     private DateTime? _lastHeartbeat;
@@ -134,6 +135,15 @@ public class NodeStateService : INodeStateService
     public void SetSchedulingReady(bool schedulingReady)
     {
         lock (_lock) { _isSchedulingReady = schedulingReady; }
+    }
+
+    public string? AgentKey
+    {
+        get { lock (_lock) return _agentKey; }
+    }
+    public void SetAgentKey(string? agentKey)
+    {
+        lock (_lock) { _agentKey = agentKey; }
     }
 
     // ================================================================

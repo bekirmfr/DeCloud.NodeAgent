@@ -1,7 +1,11 @@
 using System.Net;
 using System.Reflection;
+using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Security;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Xunit;
 
 namespace DeCloud.NodeAgent.Tests;
@@ -23,6 +27,62 @@ public class AgentCallerTests
     [Fact]
     public void A_caller_with_no_address_is_nobody() =>
         Assert.Equal(AgentCaller.None, AgentCallerMiddleware.Classify(null));
+
+    private const string NodeKey = "3f1c0d9e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6";
+
+    /// <summary>Runs one request through the middleware; returns the status, 200 if it got through.</summary>
+    private static async Task<int> Call(string ip, string? presentedKey, string? nodeKey, AgentCaller endpointServes)
+    {
+        var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = IPAddress.Parse(ip);
+        if (presentedKey != null) context.Request.Headers[AgentCallerMiddleware.KeyHeader] = presentedKey;
+        context.SetEndpoint(new Endpoint(null,
+            new EndpointMetadataCollection(new AllowCallersAttribute(endpointServes)), "test"));
+
+        var state = new Mock<INodeStateService>();
+        state.SetupGet(s => s.AgentKey).Returns(nodeKey);
+
+        var reached = false;
+        var middleware = new AgentCallerMiddleware(_ => { reached = true; return Task.CompletedTask; },
+            NullLogger<AgentCallerMiddleware>.Instance);
+        await middleware.InvokeAsync(context, state.Object);
+        return reached ? 200 : context.Response.StatusCode;
+    }
+
+    [Fact]
+    public async Task The_orchestrator_gets_through_with_the_node_key() =>
+        Assert.Equal(200, await Call("203.0.113.9", NodeKey, NodeKey, AgentCaller.Orchestrator));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("wrong")]
+    [InlineData("3f1c0d9e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d7")]
+    public async Task A_network_caller_without_the_node_key_is_refused(string? presented) =>
+        Assert.Equal(403, await Call("203.0.113.9", presented, NodeKey, AgentCaller.Orchestrator));
+
+    [Fact]
+    public async Task Before_the_node_has_a_key_every_network_caller_is_refused()
+    {
+        Assert.Equal(403, await Call("203.0.113.9", null, null, AgentCaller.Orchestrator));
+        Assert.Equal(403, await Call("203.0.113.9", "", "", AgentCaller.Orchestrator));
+    }
+
+    [Fact]
+    public async Task A_network_caller_without_the_key_is_refused_even_where_every_group_is_served() =>
+        Assert.Equal(403, await Call("203.0.113.9", null, NodeKey,
+            AgentCaller.Local | AgentCaller.Bridge | AgentCaller.Orchestrator));
+
+    [Fact]
+    public async Task The_key_does_not_widen_what_a_bridge_VM_can_reach() =>
+        Assert.Equal(403, await Call("192.168.122.57", NodeKey, NodeKey, AgentCaller.Orchestrator));
+
+    [Fact]
+    public async Task Local_and_bridge_callers_need_no_key()
+    {
+        Assert.Equal(200, await Call("127.0.0.1", null, null, AgentCaller.Local));
+        Assert.Equal(200, await Call("192.168.122.57", null, NodeKey, AgentCaller.Bridge));
+    }
 
     private static readonly Type[] Controllers = typeof(AgentCallerMiddleware).Assembly.GetTypes()
         .Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract)
