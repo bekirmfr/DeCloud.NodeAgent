@@ -43,8 +43,8 @@ Usual:
 Fake hardware (`Sim__*`): `CpuCores` 4, `BenchmarkScore` 1000, `MemoryGb` 8,
 `StorageGb` 80, `BandwidthMbps` 40, `VmBootSeconds` 3, `FailCreateFor`
 (comma-separated VM ids whose create fails, for failure tests),
-`VmDiskBlocks` 100 (blocks on a replicated VM's disk), `BlockCopies` 5 (other
-peers that hold each block), `FirstSyncSeconds` 30 (from a VM being ready to
+`VmDiskBlocks` 100 (blocks on a replicated VM's disk), `BlockCopies` 5
+(invented peers that hold each block, on top of the other nodes), `FirstSyncSeconds` 30 (from a VM being ready to
 its blocks being reported).
 
 The defaults are chosen on purpose: 40 Mbps is below the relay threshold and

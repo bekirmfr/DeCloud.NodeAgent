@@ -25,8 +25,9 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 /// The orchestrator accepts only a mesh address (10.20.x.x) from a DHT VM, so
 /// copies are confirmed only when Node:PublicIp is one.
 ///
-/// No block is stored or sent. Every block "is held" by this node and by
-/// Sim:BlockCopies invented peers.
+/// No block is stored or sent. Every block "is held" by this node, by the other
+/// block stores the orchestrator knows, and by Sim:BlockCopies invented peers that
+/// belong to no node.
 /// </summary>
 public sealed class SimulatedReplication : BackgroundService
 {
@@ -45,6 +46,7 @@ public sealed class SimulatedReplication : BackgroundService
     private readonly HashSet<string> _reported = new();
     private readonly HashSet<string> _joined = new();
     private volatile string _blockStorePeerId = "";
+    private volatile string[] _otherPeerIds = [];
 
     public SimulatedReplication(
         IVmManager vms, IObligationStateService obligations, INodeMetadataService node,
@@ -99,7 +101,8 @@ public sealed class SimulatedReplication : BackgroundService
 
     private async Task<bool> JoinBlockStoreAsync(HttpClient http, string vmId, CancellationToken ct)
     {
-        if (_joined.Contains(vmId)) return true;
+        // Like the real VM, ask again until the orchestrator names another block store.
+        if (_joined.Contains(vmId) && _otherPeerIds.Length > 0) return true;
         if (await StateAsync<BlockStoreObligationState>(ObligationRole.BlockStore, ct) is not { } state) return false;
 
         _blockStorePeerId = state.PeerId;
@@ -133,8 +136,14 @@ public sealed class SimulatedReplication : BackgroundService
             _logger.LogWarning("Sim: {Api} join refused: HTTP {Status}", api, (int)response.StatusCode);
             return false;
         }
-        _joined.Add(vmId);
-        _logger.LogInformation("Sim: {Api} VM {VmId} joined", api, vmId);
+        if (api == "blockstore")
+        {
+            // Addresses end in /p2p/<peer id>.
+            var answer = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+            _otherPeerIds = answer.GetProperty("bootstrapPeers").EnumerateArray()
+                .Select(a => a.GetString()!.Split('/')[^1]).ToArray();
+        }
+        if (_joined.Add(vmId)) _logger.LogInformation("Sim: {Api} VM {VmId} joined", api, vmId);
         return true;
     }
 
@@ -180,6 +189,7 @@ public sealed class SimulatedReplication : BackgroundService
             {
                 var context = await listener.GetContextAsync();
                 var providers = Enumerable.Range(1, _sim.BlockCopies).Select(i => $"sim-remote-peer-{i}")
+                    .Concat(_otherPeerIds)
                     .Prepend(_blockStorePeerId);
                 var body = JsonSerializer.SerializeToUtf8Bytes(new { providers });
                 context.Response.ContentType = "application/json";
