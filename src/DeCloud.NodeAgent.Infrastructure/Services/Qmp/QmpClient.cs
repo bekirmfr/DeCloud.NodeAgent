@@ -168,20 +168,21 @@ public class QmpClient : IQmpClient
     }
 
     public async Task DeleteSnapshotNodeAsync(
-        string vmId, string newOverlayNode, string snapshotPath, CancellationToken ct = default)
+        string vmId, string driveNode, string newOverlayNode, string snapshotPath,
+        CancellationToken ct = default)
     {
         // Phase J: merge the overlay back into disk.qcow2 and remove it.
         //
         // After blockdev-snapshot, the block graph is:
-        //   disk.qcow2 (libvirt-2-format, backing/frozen)
+        //   disk.qcow2 (driveNode, e.g. libvirt-2-format; backing/frozen)
         //     ← newOverlayNode (ls-ov-*, live, receives all guest writes)
         //
         // Teardown sequence confirmed on QEMU 8.2.2:
-        //   1. block-commit: merge newOverlayNode's content into libvirt-2-format
+        //   1. block-commit: merge newOverlayNode's content into driveNode
         //      (disk.qcow2). Runs as a background job. On a fresh snapshot with
         //      minimal writes the job completes near-instantly (status=ready).
         //   2. job-complete: signal QEMU to finalize the commit job and restore
-        //      libvirt-2-format as the active write destination. After this,
+        //      driveNode as the active write destination. After this,
         //      disk.qcow2 is the live disk again.
         //   3. blockdev-del: remove the now-detached overlay block node.
         //   4. Delete the overlay file from disk.
@@ -198,7 +199,7 @@ public class QmpClient : IQmpClient
             {
                 ["device"] = newOverlayNode,
                 ["top-node"] = newOverlayNode,
-                ["base-node"] = "libvirt-2-format",
+                ["base-node"] = driveNode,
                 ["job-id"] = jobId,
             }, ct);
 
@@ -265,6 +266,14 @@ public class QmpClient : IQmpClient
         }
     }
 
+    /// <summary>
+    /// AppArmor rule for a disk file QEMU opens for writing. "k" (file locking)
+    /// is required: QEMU locks every writable image it opens, and without it
+    /// blockdev-add fails with "Failed to lock byte 100". Same permissions
+    /// libvirt itself grants to the VM's own disks.
+    /// </summary>
+    private static string ScratchRule(string path) => $"  \"{path}\" rwk,";
+
     public async Task GrantScratchAppArmorAsync(string vmId, string path, CancellationToken ct = default)
     {
         // libvirt generates /etc/apparmor.d/libvirt/libvirt-<uuid>.files at VM start
@@ -277,7 +286,7 @@ public class QmpClient : IQmpClient
             return; // AppArmor not active on this host
         }
 
-        await File.AppendAllTextAsync(filesProfile, $"  \"{path}\" rw,\n", ct);
+        await File.AppendAllTextAsync(filesProfile, ScratchRule(path) + "\n", ct);
 
         var result = await _executor.ExecuteAsync(
             "apparmor_parser",
@@ -296,7 +305,7 @@ public class QmpClient : IQmpClient
         var filesProfile = $"/etc/apparmor.d/libvirt/libvirt-{vmId}.files";
         if (!File.Exists(filesProfile)) return;
 
-        var rule = $"  \"{path}\" rw,";
+        var rule = ScratchRule(path);
         var lines = await File.ReadAllLinesAsync(filesProfile, ct);
         var filtered = lines.Where(l => l.TrimEnd() != rule).ToArray();
 

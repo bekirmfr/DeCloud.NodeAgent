@@ -218,6 +218,7 @@ public class LazysyncDaemon : BackgroundService
         var tmpRawPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId,
             $"lazysync-raw-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.raw");
 
+        string? driveNode = null;
         string? newOverlayNode = null;
         var appArmorGranted = false;
         var overlayMerged = false;
@@ -225,7 +226,7 @@ public class LazysyncDaemon : BackgroundService
         try
         {
             // ── Step 1: Coherent snapshot via blockdev-snapshot-sync ──────────────
-            var driveNode = await TryGetDriveNodeAsync(vm.VmId, ct);
+            driveNode = await TryGetDriveNodeAsync(vm.VmId, ct);
             if (driveNode == null)
             {
                 _logger.LogWarning(
@@ -331,7 +332,7 @@ public class LazysyncDaemon : BackgroundService
             // Non-fatal: crash-recovery in LibvirtVmManager handles any orphan.
             if (newOverlayNode != null)
             {
-                await _qmpClient.DeleteSnapshotNodeAsync(vm.VmId, newOverlayNode, newOverlayPath, ct);
+                await _qmpClient.DeleteSnapshotNodeAsync(vm.VmId, driveNode, newOverlayNode, newOverlayPath, ct);
                 overlayMerged = true;
             }
 
@@ -364,7 +365,7 @@ public class LazysyncDaemon : BackgroundService
                 try
                 {
                     await _qmpClient.DeleteSnapshotNodeAsync(
-                        vm.VmId, newOverlayNode, newOverlayPath, CancellationToken.None);
+                        vm.VmId, driveNode!, newOverlayNode, newOverlayPath, CancellationToken.None);
                 }
                 catch (Exception ex)
                 {

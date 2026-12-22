@@ -62,10 +62,15 @@ public interface IQmpClient
     /// sequence) to disconnect the backing file relationship, then deletes
     /// the file at <paramref name="snapshotPath"/> from disk.
     ///
+    /// <paramref name="driveNode"/> is the disk node the snapshot was taken
+    /// from (the value passed to CreateSnapshotAsync); the overlay is merged
+    /// back into it.
+    ///
     /// Safe to call even if the snapshot file no longer exists (idempotent).
     /// </summary>
     Task DeleteSnapshotNodeAsync(
         string vmId,
+        string driveNode,
         string newOverlayNode,
         string snapshotPath,
         CancellationToken ct = default);
