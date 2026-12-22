@@ -355,7 +355,13 @@ public interface IOrchestratorClient
     /// </summary>
     Task<bool> LogoutAsync(CancellationToken ct = default);
 
-    Task<bool> RegisterManifestAsync(
+    /// <summary>
+    /// Report a new version of a VM's block list. Returns the version the orchestrator
+    /// holds afterwards, or null when the call failed. It ignores a version that is not
+    /// higher than its own, so a result above <paramref name="version"/> means this
+    /// report was not stored.
+    /// </summary>
+    Task<int?> RegisterManifestAsync(
         string vmId,
         string rootCid,
         int version,
