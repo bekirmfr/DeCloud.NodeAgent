@@ -38,7 +38,7 @@ public static class SimAgentHost
         "WireGuardConfigManager",            // wg, wg-quick, ip
         "PortForwardingReconciliationService",
         "OrphanedPortCleanupService",
-        "LazysyncDaemon",                    // talks to the DHT VM's HTTP API
+        "LazysyncDaemon",                    // reads VM disks; SimulatedReplication reports in its place
     };
 
     /// <summary>Runs the agent until it shuts down (Ctrl+C / SIGTERM). Returns its exit code.</summary>
@@ -88,6 +88,7 @@ public static class SimAgentHost
 
         services.AddOptions<SimOptions>().BindConfiguration("Sim");
         services.AddHostedService(sp => (SimulatedVmManager)sp.GetRequiredService<IVmManager>());
+        services.AddHostedService<SimulatedReplication>();
     }
 
     private static void Replace<TService, TImpl>(IServiceCollection services)

@@ -28,6 +28,15 @@ public sealed class SimOptions
     /// <summary>Seconds a simulated VM spends in Provisioning before it is Running and ready.</summary>
     public int VmBootSeconds { get; set; } = 3;
 
+    // Disk replication (SimulatedReplication). Used only when StorageGb is 100 or more,
+    // the orchestrator's threshold for the BlockStore obligation.
+    /// <summary>Different 1 MB blocks on the disk of each replicated VM.</summary>
+    public int VmDiskBlocks { get; set; } = 100;
+    /// <summary>Time from a VM being ready to its blocks being reported: the first copy takes a while.</summary>
+    public int FirstSyncSeconds { get; set; } = 30;
+    /// <summary>Peers other than this node that hold a copy of every block.</summary>
+    public int BlockCopies { get; set; } = 5;
+
     /// <summary>VM ids whose next create should fail, comma-separated (failure injection for tests).</summary>
     public string FailCreateFor { get; set; } = string.Empty;
 }
