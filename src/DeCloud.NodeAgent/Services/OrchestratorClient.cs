@@ -1388,7 +1388,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
     /// Register an updated VM overlay manifest from a lazysync cycle.
     /// POST /api/blockstore/manifest
     /// </summary>
-    public async Task<bool> RegisterManifestAsync(
+    public async Task<int?> RegisterManifestAsync(
         string vmId,
         string rootCid,
         int version,
@@ -1401,7 +1401,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         Dictionary<long, string>? chunkMap = null,
         CancellationToken ct = default)
     {
-        if (!_nodeState.IsAuthenticated) return false;
+        if (!_nodeState.IsAuthenticated) return null;
 
         try
         {
@@ -1429,15 +1429,16 @@ REGISTERED_AT={DateTime.UtcNow:O}";
                 _logger.LogWarning(
                     "RegisterManifest failed for VM {VmId}: HTTP {Status}",
                     vmId, response.StatusCode);
-                return false;
+                return null;
             }
 
-            return true;
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            return body.RootElement.GetProperty("manifestVersion").GetInt32();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "RegisterManifest error for VM {VmId}", vmId);
-            return false;
+            return null;
         }
     }
 

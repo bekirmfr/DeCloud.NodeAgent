@@ -106,9 +106,6 @@ public class LazysyncDaemon : BackgroundService
     private readonly HttpClient _blockstoreClient;
     private readonly ILogger<LazysyncDaemon> _logger;
 
-    // Per-VM in-memory state. Populated from lazysync.json on first access.
-    private readonly Dictionary<string, LazysyncState> _states = new();
-
     public LazysyncDaemon(
         LibvirtVmManager vmManager,
         ICommandExecutor executor,
@@ -312,18 +309,9 @@ public class LazysyncDaemon : BackgroundService
 
             // Step 7: Report manifest to orchestrator
             var rootCid = ComputeRootCid(state.Chunks);
-            await _orchestratorClient.RegisterManifestAsync(
-                vm.VmId,
-                rootCid,
-                state.Version,
-                changedChunks.Select(c => c.Cid).ToList(),
-                state.Chunks.Count,
-                BlockSizeKb,
-                totalBytes,
-                isSeeding,
-                vm.Spec.ReplicationFactor,
-                state.Chunks,
-                ct);
+            await RegisterVersionAsync(
+                vm.VmId, state, rootCid, changedChunks.Select(c => c.Cid).ToList(),
+                isSeeding, vm.Spec.ReplicationFactor, ct);
 
             // Step 8: Merge overlay back into disk.qcow2, delete overlay file.
             // blockdev-snapshot-delete commits newOverlayPath's content into
@@ -429,6 +417,31 @@ public class LazysyncDaemon : BackgroundService
         {
             // Non-fatal — dashboard display only
             _logger.LogDebug(ex, "VM {VmId}: blockstore manifest notify failed", vmId);
+        }
+    }
+
+    /// <summary>
+    /// Report the new version to the orchestrator. A VM rebuilt on this node starts
+    /// counting at 1 here, while the orchestrator still holds the number the previous
+    /// node reached and ignores anything not above it. Continue from that number, or
+    /// this VM's new copies would go unnoticed until the count catches up.
+    /// </summary>
+    internal async Task RegisterVersionAsync(
+        string vmId, LazysyncState state, string rootCid, List<string> changedCids,
+        bool isSeeding, int replicationFactor, CancellationToken ct)
+    {
+        Task<int?> Report() => _orchestratorClient.RegisterManifestAsync(
+            vmId, rootCid, state.Version, changedCids, state.Chunks.Count, BlockSizeKb,
+            state.TotalBytes, isSeeding, replicationFactor, state.Chunks, ct);
+
+        var known = await Report();
+        if (known > state.Version)
+        {
+            _logger.LogInformation(
+                "VM {VmId}: orchestrator already holds v{Known}, continuing from there instead of v{Version}",
+                vmId, known, state.Version);
+            state.Version = known.Value + 1;
+            await Report();
         }
     }
 
@@ -723,10 +736,10 @@ public class LazysyncDaemon : BackgroundService
     // State persistence
     // ═══════════════════════════════════════════════════════════════════════
 
+    // Read from disk every cycle: ReseedVm deletes the file to start over, which a
+    // copy kept in memory would silently undo.
     private async Task<LazysyncState> LoadStateAsync(string vmId)
     {
-        if (_states.TryGetValue(vmId, out var cached)) return cached;
-
         var path = StatePath(vmId);
         if (File.Exists(path))
         {
@@ -734,11 +747,7 @@ public class LazysyncDaemon : BackgroundService
             {
                 var json = await File.ReadAllTextAsync(path);
                 var state = JsonSerializer.Deserialize<LazysyncState>(json, JsonOptions.Wire);
-                if (state != null)
-                {
-                    _states[vmId] = state;
-                    return state;
-                }
+                if (state != null) return state;
             }
             catch (Exception ex)
             {
@@ -746,9 +755,7 @@ public class LazysyncDaemon : BackgroundService
             }
         }
 
-        var fresh = new LazysyncState();
-        _states[vmId] = fresh;
-        return fresh;
+        return new LazysyncState();
     }
 
     private async Task SaveStateAsync(string vmId, LazysyncState state)

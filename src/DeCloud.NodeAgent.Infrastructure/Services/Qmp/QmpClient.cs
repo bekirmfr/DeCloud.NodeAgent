@@ -57,10 +57,10 @@ public class QmpClient : IQmpClient
         {
             var ret = await SendAsync(vmId, "query-block", ct: ct);
             // QEMU 8.2.2 / libvirt: the top-level "device" field is always empty.
-            // Identify the primary disk by two stable invariants:
-            //   1. Not read-only (excludes cloud-init ISO CDROM)
-            //   2. backing_file_depth >= 1 (is an overlay on top of the base image;
-            //      excludes the base image node and raw file storage layer nodes)
+            // Identify the primary disk by its place in the VM: "qdev" holds the
+            // alias libvirt gives the first virtio disk (vda in our domain XML).
+            // Do not look at backing_file_depth: a freshly deployed disk sits on a
+            // base image (1), a disk rebuilt from its blocks stands alone (0).
             // Return inserted.node-name (e.g. "libvirt-2-format") — the block node
             // identifier accepted by blockdev-snapshot's "node" argument.
             // The "file" field is not used — after blockdev-add + blockdev-snapshot
@@ -68,9 +68,8 @@ public class QmpClient : IQmpClient
             foreach (var dev in ret.EnumerateArray())
             {
                 if (!dev.TryGetProperty("inserted", out var ins)) continue;
-                if (ins.TryGetProperty("ro", out var ro) && ro.GetBoolean()) continue;
-                if (!ins.TryGetProperty("backing_file_depth", out var depth)) continue;
-                if (depth.GetInt32() < 1) continue;
+                if (!dev.TryGetProperty("qdev", out var qdev)) continue;
+                if (qdev.GetString()?.Contains("/virtio-disk0/") != true) continue;
                 if (ins.TryGetProperty("node-name", out var nodeName))
                 {
                     var name = nodeName.GetString();
