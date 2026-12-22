@@ -35,6 +35,13 @@ public sealed class AllowCallersAttribute(AgentCaller callers) : Attribute
 /// </summary>
 public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCallerMiddleware> logger)
 {
+    /// <summary>
+    /// Header that carries this node's key on the orchestrator's calls (and on the
+    /// tenant traffic its Caddy forwards). The HTTP proxy strips it before anything
+    /// reaches a VM.
+    /// </summary>
+    public const string KeyHeader = "X-DeCloud-Agent-Key";
+
     /// <summary>The libvirt "default" network every VM on this node is attached to.</summary>
     private static readonly IPNetwork Bridge = IPNetwork.Parse("192.168.122.0/24");
 

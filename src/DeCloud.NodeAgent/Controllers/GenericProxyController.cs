@@ -296,7 +296,10 @@ public class GenericProxyController : ControllerBase
     private static bool ShouldSkipHeader(string headerName)
     {
         var skip = new[] { "host", "connection", "transfer-encoding", "content-length" };
-        return skip.Contains(headerName.ToLowerInvariant());
+        // The orchestrator's key for this node rides on proxied tenant traffic and
+        // must never reach the tenant's VM.
+        return skip.Contains(headerName.ToLowerInvariant())
+            || headerName.Equals(AgentCallerMiddleware.KeyHeader, StringComparison.OrdinalIgnoreCase);
     }
     
     private static bool ShouldSkipResponseHeader(string headerName)
