@@ -33,8 +33,10 @@ public sealed class AllowCallersAttribute(AgentCaller callers) : Attribute
 
 /// <summary>
 /// Refuses (403) every request whose caller the endpoint doesn't declare.
-/// A caller from the network counts as the orchestrator only with this node's
-/// agent key (<see cref="KeyHeader"/>); without it, it is no caller at all.
+/// A caller from the network counts as the orchestrator only over HTTPS
+/// (<see cref="AgentTls"/>) and with this node's agent key (<see cref="KeyHeader"/>);
+/// otherwise it is no caller at all. Plain HTTP (port 5100) serves only this
+/// machine and the VMs on its bridge.
 /// Fail closed: an unknown caller or an undeclared endpoint gets nothing more
 /// than this machine would.
 /// </summary>
@@ -57,12 +59,7 @@ public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCal
     {
         var allowed = context.GetEndpoint()?.Metadata.GetMetadata<AllowCallersAttribute>()?.Callers
                       ?? AgentCaller.Local;
-        var caller = Classify(context.Connection.RemoteIpAddress);
-        if (caller == AgentCaller.Orchestrator &&
-            !KeyMatches(context.Request.Headers[KeyHeader].ToString(), nodeState.AgentKey))
-        {
-            caller = AgentCaller.None;
-        }
+        var caller = Caller(context, nodeState.AgentKey);
 
         if ((allowed & caller) == 0)
         {
@@ -75,6 +72,24 @@ public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCal
         }
 
         await next(context);
+    }
+
+    /// <summary>
+    /// Who is calling. Over HTTPS (the port only the network uses) the caller is
+    /// the orchestrator if it sends the key, else nobody. Over plain HTTP it is
+    /// this machine or a VM on the bridge; anyone else is nobody.
+    /// </summary>
+    public static AgentCaller Caller(HttpContext context, string? agentKey)
+    {
+        if (context.Request.IsHttps)
+        {
+            return KeyMatches(context.Request.Headers[KeyHeader].ToString(), agentKey)
+                ? AgentCaller.Orchestrator
+                : AgentCaller.None;
+        }
+
+        var caller = Classify(context.Connection.RemoteIpAddress);
+        return caller == AgentCaller.Orchestrator ? AgentCaller.None : caller;
     }
 
     /// <summary>Constant-time check of a presented key. No expected key: no match.</summary>

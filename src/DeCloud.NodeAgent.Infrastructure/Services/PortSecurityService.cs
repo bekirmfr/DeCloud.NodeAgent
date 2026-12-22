@@ -51,6 +51,7 @@ public class PortSecurityOptions
         10252,
         // DeCloud internal
         5100,   // NodeAgent API
+        5443,   // NodeAgent API, HTTPS for the orchestrator
         51820,  // WireGuard
         2019,   // Caddy Admin API
         16509   // libvirt

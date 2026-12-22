@@ -31,10 +31,12 @@ public class AgentCallerTests
     private const string NodeKey = "3f1c0d9e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6";
 
     /// <summary>Runs one request through the middleware; returns the status, 200 if it got through.</summary>
-    private static async Task<int> Call(string ip, string? presentedKey, string? nodeKey, AgentCaller endpointServes)
+    private static async Task<int> Call(string ip, string? presentedKey, string? nodeKey, AgentCaller endpointServes,
+        bool https = false)
     {
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = IPAddress.Parse(ip);
+        context.Request.IsHttps = https;
         if (presentedKey != null) context.Request.Headers[AgentCallerMiddleware.KeyHeader] = presentedKey;
         context.SetEndpoint(new Endpoint(null,
             new EndpointMetadataCollection(new AllowCallersAttribute(endpointServes)), "test"));
@@ -50,8 +52,20 @@ public class AgentCallerTests
     }
 
     [Fact]
-    public async Task The_orchestrator_gets_through_with_the_node_key() =>
-        Assert.Equal(200, await Call("203.0.113.9", NodeKey, NodeKey, AgentCaller.Orchestrator));
+    public async Task The_orchestrator_gets_through_over_https_with_the_node_key() =>
+        Assert.Equal(200, await Call("203.0.113.9", NodeKey, NodeKey, AgentCaller.Orchestrator, https: true));
+
+    [Fact]
+    public async Task Plain_http_from_the_network_is_refused_even_with_the_key() =>
+        Assert.Equal(403, await Call("203.0.113.9", NodeKey, NodeKey, AgentCaller.Orchestrator));
+
+    [Fact]
+    public async Task Over_https_only_the_key_counts_not_the_address()
+    {
+        // A local process or a VM on the bridge without the key gets nothing on the HTTPS port.
+        Assert.Equal(403, await Call("127.0.0.1", null, NodeKey, AgentCaller.Local | AgentCaller.Orchestrator, https: true));
+        Assert.Equal(403, await Call("192.168.122.57", null, NodeKey, AgentCaller.Bridge | AgentCaller.Orchestrator, https: true));
+    }
 
     [Theory]
     [InlineData(null)]
@@ -59,19 +73,19 @@ public class AgentCallerTests
     [InlineData("wrong")]
     [InlineData("3f1c0d9e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d7")]
     public async Task A_network_caller_without_the_node_key_is_refused(string? presented) =>
-        Assert.Equal(403, await Call("203.0.113.9", presented, NodeKey, AgentCaller.Orchestrator));
+        Assert.Equal(403, await Call("203.0.113.9", presented, NodeKey, AgentCaller.Orchestrator, https: true));
 
     [Fact]
     public async Task Before_the_node_has_a_key_every_network_caller_is_refused()
     {
-        Assert.Equal(403, await Call("203.0.113.9", null, null, AgentCaller.Orchestrator));
-        Assert.Equal(403, await Call("203.0.113.9", "", "", AgentCaller.Orchestrator));
+        Assert.Equal(403, await Call("203.0.113.9", null, null, AgentCaller.Orchestrator, https: true));
+        Assert.Equal(403, await Call("203.0.113.9", "", "", AgentCaller.Orchestrator, https: true));
     }
 
     [Fact]
     public async Task A_network_caller_without_the_key_is_refused_even_where_every_group_is_served() =>
         Assert.Equal(403, await Call("203.0.113.9", null, NodeKey,
-            AgentCaller.Local | AgentCaller.Bridge | AgentCaller.Orchestrator));
+            AgentCaller.Local | AgentCaller.Bridge | AgentCaller.Orchestrator, https: true));
 
     [Fact]
     public async Task The_key_does_not_widen_what_a_bridge_VM_can_reach() =>

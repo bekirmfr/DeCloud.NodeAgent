@@ -29,6 +29,13 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile(
     "/etc/decloud/settings.json", optional: true, reloadOnChange: true);
 
+// HTTPS for calls from the network (the orchestrator and its Caddy). Port 5100
+// (Kestrel config) stays plain HTTP for this machine and the VMs on its bridge.
+var agentTls = DeCloud.NodeAgent.Security.AgentTls.LoadOrCreate(builder.Configuration);
+builder.Services.AddSingleton(agentTls);
+builder.WebHost.ConfigureKestrel(kestrel =>
+    kestrel.ListenAnyIP(agentTls.Port, listen => listen.UseHttps(agentTls.Certificate)));
+
 // Configuration
 builder.Services.Configure<LibvirtVmManagerOptions>(
     builder.Configuration.GetSection("Libvirt"));

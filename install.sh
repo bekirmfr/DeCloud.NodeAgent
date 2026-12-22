@@ -108,6 +108,7 @@ ENABLE_LOGGING=true  # Can be overridden by --no-log
 
 # Ports (configurable - work with your existing infrastructure)
 AGENT_PORT=5100
+AGENT_TLS_PORT=5443   # HTTPS for the orchestrator (the agent's AgentTls:Port default)
 WIREGUARD_PORT=51821
 
 # WireGuard
@@ -237,7 +238,8 @@ Other:
 
 PORT REQUIREMENTS:
   This installer only needs TWO ports:
-  - Agent API port (default 5100) - for orchestrator communication
+  - Agent API HTTPS port 5443 - for orchestrator communication
+    (port 5100 serves only this machine and its VMs)
   - WireGuard port (default 51820) - for overlay network
 
   Ports 80/443 are NOT required! Your existing web servers stay untouched.
@@ -2492,9 +2494,14 @@ configure_firewall() {
         return
     fi
     
-    # Always allow Agent API
-    ufw allow ${AGENT_PORT}/tcp comment "DeCloud Agent API" > /dev/null 2>&1 || true
-    log_success "Firewall: Agent API port ${AGENT_PORT}/tcp"
+    # The orchestrator calls the agent over HTTPS only. Plain HTTP (5100) is for
+    # this machine and the VMs on the libvirt bridge, so it is opened on the
+    # bridge only; the rule older installs added for every interface is removed.
+    # (The agent refuses plain HTTP from the network either way.)
+    ufw allow ${AGENT_TLS_PORT}/tcp comment "DeCloud Agent API (HTTPS)" > /dev/null 2>&1 || true
+    ufw delete allow ${AGENT_PORT}/tcp > /dev/null 2>&1 || true
+    ufw allow in on virbr0 to any port ${AGENT_PORT} proto tcp comment "DeCloud Agent API (VMs)" > /dev/null 2>&1 || true
+    log_success "Firewall: Agent API HTTPS port ${AGENT_TLS_PORT}/tcp; port ${AGENT_PORT}/tcp only from VMs on virbr0"
     
     # WireGuard configuration
     if [ "$SKIP_WIREGUARD" = false ]; then

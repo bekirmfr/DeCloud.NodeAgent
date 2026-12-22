@@ -36,6 +36,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     private readonly ILogger<OrchestratorClient> _logger;
     private readonly IResourceDiscoveryService _resourceDiscovery;
     private readonly INodeStateService _nodeState;
+    private readonly DeCloud.NodeAgent.Security.AgentTls _agentTls;
     private readonly IVmManager _vmManager;
     private readonly IObligationStateService _obligationState;
     private readonly ISystemVmService _systemVmService;
@@ -84,8 +85,10 @@ public partial class OrchestratorClient : IOrchestratorClient
         IArtifactCacheService artifactCache,
         INodeMetadataService nodeMetadata,
         ConcurrentQueue<PendingCommand> pendingCommands,
+        DeCloud.NodeAgent.Security.AgentTls agentTls,
         ILogger<OrchestratorClient> logger)
     {
+        _agentTls = agentTls;
         _httpClient = httpClient;
         _logger = logger;
         _options = options.Value;
@@ -1099,7 +1102,9 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             SystemTemplateVersions: await _systemVmService.GetTemplateRevisionsAsync(ct),
             AgentVersion: _nodeState.AgentVersion,
             SettingsHash: heartbeat.SettingsHash,
-            VmsListedAt: heartbeat.VmsListedAt
+            VmsListedAt: heartbeat.VmsListedAt,
+            AgentTlsPort: _agentTls.Port,
+            AgentTlsCertificate: _agentTls.CertificateBase64
         );
     }
 
