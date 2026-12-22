@@ -1127,6 +1127,11 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             // ── Scheduling readiness ───────────────────────────────────────────
             _nodeState.SetSchedulingReady(data.SchedulingReady);
 
+            // ── Agent key ──────────────────────────────────────────────────────
+            // The key network callers (the orchestrator, its Caddy) must send.
+            // Taken as given: no key means network calls are refused (fail closed).
+            _nodeState.SetAgentKey(data.AgentKey);
+
             // ── Pending commands ───────────────────────────────────────────────
             if (data.PendingCommands is { Count: > 0 })
             {

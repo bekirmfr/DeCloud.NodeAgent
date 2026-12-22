@@ -66,6 +66,14 @@ public interface INodeStateService
     void SetSchedulingReady(bool schedulingReady);
 
     /// <summary>
+    /// This node's agent key, from the latest heartbeat response. Calls from the
+    /// network must carry it. Null until the first heartbeat answers: the agent
+    /// then refuses every network caller.
+    /// </summary>
+    string? AgentKey { get; }
+    void SetAgentKey(string? agentKey);
+
+    /// <summary>
     /// Whether the node is currently online and can accept workloads
     /// </summary>
     public bool IsOnline {  get; }
