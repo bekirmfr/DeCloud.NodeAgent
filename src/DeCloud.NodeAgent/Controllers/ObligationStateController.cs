@@ -8,6 +8,7 @@ using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
 using Microsoft.AspNetCore.Mvc;
 using System.Net;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -57,6 +58,7 @@ namespace DeCloud.NodeAgent.Controllers;
 ///       Lightweight check — no key material in the response.
 ///       Returns 0 if no state exists.
 /// </summary>
+[AllowCallers(AgentCaller.Bridge)]
 [ApiController]
 [Route("api/obligations")]
 public class ObligationStateController : ControllerBase

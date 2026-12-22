@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 using Renci.SshNet;
 using Renci.SshNet.Sftp;
 using ConnectionInfo = Renci.SshNet.ConnectionInfo;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -16,6 +17,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// Provides secure file browsing, upload, and download capabilities.
 /// Reuses existing SSH authentication (password or ephemeral keys).
 /// </summary>
+[AllowCallers(AgentCaller.Orchestrator)]
 [ApiController]
 [Route("api/vms")]
 public class SftpProxyController : ControllerBase

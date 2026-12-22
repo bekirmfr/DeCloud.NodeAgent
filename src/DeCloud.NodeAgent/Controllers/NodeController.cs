@@ -5,9 +5,11 @@ using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Services;
 using DeCloud.Shared.Models;
 using Microsoft.AspNetCore.Mvc;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
+[AllowCallers(AgentCaller.Local)]
 [ApiController]
 [Route("api/[controller]")]
 public class NodeController : ControllerBase

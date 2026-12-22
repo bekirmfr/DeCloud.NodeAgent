@@ -477,8 +477,17 @@ app.UseWebSockets(new WebSocketOptions
 {
     KeepAliveInterval = TimeSpan.FromSeconds(120)
 });
-app.UseSwagger();
-app.UseSwaggerUI();
+// Who may call what: this machine, VMs on the bridge, or the orchestrator.
+// Runs after routing (so it knows the endpoint) and before static files, which
+// therefore serve this machine only. See Security/AgentCallers.cs.
+app.UseMiddleware<DeCloud.NodeAgent.Security.AgentCallerMiddleware>();
+
+// Swagger lists every endpoint and lets anyone try them: development only.
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
 
 app.UseDefaultFiles();  // maps GET / → /wwwroot/index.html (but we override / in the controller)
 app.UseStaticFiles();   // serves /wwwroot/* at their URL paths (CSS, JS assets if any)

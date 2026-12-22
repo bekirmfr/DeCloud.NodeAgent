@@ -2,6 +2,7 @@ using DeCloud.NodeAgent.Core.Interfaces;
 using Microsoft.AspNetCore.Mvc;
 using System.Net;
 using System.Net.NetworkInformation;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -33,6 +34,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// This keeps VM boot time predictable — it does not depend on external
 /// network availability at the moment the VM runs its cloud-init.
 /// </summary>
+[AllowCallers(AgentCaller.Bridge)]
 [ApiController]
 [Route("api/artifacts")]
 public class ArtifactCacheController : ControllerBase

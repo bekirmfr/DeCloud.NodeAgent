@@ -3,9 +3,11 @@ using DeCloud.NodeAgent.Core.Models;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
 using Microsoft.AspNetCore.Mvc;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
+[AllowCallers(AgentCaller.Local | AgentCaller.Orchestrator)]
 [ApiController]
 [Route("api/[controller]")]
 public class VmsController : ControllerBase

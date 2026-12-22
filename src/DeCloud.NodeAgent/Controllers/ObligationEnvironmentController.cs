@@ -8,6 +8,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -40,6 +41,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// empty scope file on the VM and exits immediately each tick.
 /// </para>
 /// </summary>
+[AllowCallers(AgentCaller.Bridge)]
 [ApiController]
 [Route("api/obligations")]
 public class ObligationEnvironmentController : ControllerBase

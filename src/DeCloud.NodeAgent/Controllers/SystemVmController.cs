@@ -5,6 +5,7 @@ using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services.State;
 using DeCloud.Shared.Enums;
 using Microsoft.AspNetCore.Mvc;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -23,6 +24,7 @@ namespace DeCloud.NodeAgent.Controllers;
 ///   GET /api/system-vms/dht/proxy/
 ///   GET /api/system-vms/blockstore/proxy/
 /// </summary>
+[AllowCallers(AgentCaller.Local)]
 [ApiController]
 [Route("api/system-vms")]
 public class SystemVmController : ControllerBase
@@ -215,6 +217,7 @@ public class SystemVmController : ControllerBase
     ///
     /// 404 means "not yet ready" — callers poll until they get 200.
     /// </summary>
+    [AllowCallers(AgentCaller.Bridge | AgentCaller.Local)]
     [HttpGet("{role}/peer-info")]
     public async Task<IActionResult> GetPeerInfo(string role)
     {

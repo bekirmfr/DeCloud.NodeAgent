@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -18,6 +19,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// All data endpoints are under /api/dashboard/*.
 /// No authentication required — accessible at port 5100.
 /// </summary>
+[AllowCallers(AgentCaller.Local)]
 [ApiController]
 public class NodeDashboardController : ControllerBase
 {

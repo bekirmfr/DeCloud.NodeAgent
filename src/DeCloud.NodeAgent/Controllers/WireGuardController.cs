@@ -1,12 +1,14 @@
 ﻿using DeCloud.NodeAgent.Core.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
 /// <summary>
 /// API endpoints for WireGuard overlay network management
 /// </summary>
+[AllowCallers(AgentCaller.Local)]
 [ApiController]
 [Route("api/node/wireguard")]
 public class WireGuardController : ControllerBase
@@ -28,6 +30,7 @@ public class WireGuardController : ControllerBase
     /// <summary>
     /// Get the node's WireGuard public key
     /// </summary>
+    [AllowCallers(AgentCaller.Local | AgentCaller.Bridge | AgentCaller.Orchestrator)]
     [HttpGet("pubkey")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(WireGuardPubKeyResponse), StatusCodes.Status200OK)]

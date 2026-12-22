@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Cryptography;
 using System.Text;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -9,6 +10,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// Handles callbacks from relay VMs to configure NAT port forwarding
 /// when the VM obtains its IP address
 /// </summary>
+[AllowCallers(AgentCaller.Bridge)]
 [ApiController]
 [Route("api/relay")]
 public class RelayNatCallbackController : ControllerBase

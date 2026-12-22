@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Serialization;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -9,6 +10,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// SSH Certificate Authority endpoints for the Node Agent
 /// Signs SSH certificates using the node's SSH CA private key
 /// </summary>
+[AllowCallers(AgentCaller.Orchestrator)]
 [ApiController]
 [Route("api/ssh")]
 public class SshCertificateController : ControllerBase
@@ -206,6 +208,7 @@ public class SshCertificateController : ControllerBase
     /// <summary>
     /// Get CA public key for client verification
     /// </summary>
+    [AllowCallers(AgentCaller.Local | AgentCaller.Bridge | AgentCaller.Orchestrator)]
     [HttpGet("ca-public-key")]
     public async Task<ActionResult<CaPublicKeyResponse>> GetCaPublicKey()
     {

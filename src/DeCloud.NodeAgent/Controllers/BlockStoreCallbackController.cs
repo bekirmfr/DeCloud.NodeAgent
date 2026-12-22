@@ -5,6 +5,7 @@ using DeCloud.Shared.Enums;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Cryptography;
 using System.Text;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -17,6 +18,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// This is the NodeAgent-side token (machineId as secret), distinct from the
 /// orchestrator-side token (authToken as secret) used in POST /api/blockstore/join.
 /// </summary>
+[AllowCallers(AgentCaller.Bridge)]
 [ApiController]
 [Route("api/blockstore")]
 public class BlockStoreCallbackController : ControllerBase
@@ -159,6 +161,7 @@ public class BlockStoreCallbackController : ControllerBase
     /// No auth required — endpoint is on port 5100 (agent port), only accessible
     /// to the orchestrator. Data (CID list) is not sensitive.
     /// </summary>
+    [AllowCallers(AgentCaller.Orchestrator)]
     [HttpPost("confirmed")]
     public async Task<IActionResult> PushConfirmedBlocks(
         [FromBody] ConfirmedBlocksNotification notification)
