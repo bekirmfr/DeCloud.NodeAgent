@@ -1,0 +1,75 @@
+using System.Net;
+
+namespace DeCloud.NodeAgent.Security;
+
+/// <summary>
+/// Who may call an agent endpoint. Every caller of port 5100 is one of three:
+/// this machine (the decloud CLI, the dashboard), a VM on the libvirt bridge
+/// (system VMs fetching artifacts, state and keys), or the orchestrator (its
+/// own calls, and its Caddy forwarding tenant web traffic).
+/// </summary>
+[Flags]
+public enum AgentCaller
+{
+    None = 0,
+    Local = 1,
+    Bridge = 2,
+    Orchestrator = 4,
+}
+
+/// <summary>
+/// Declares which callers an endpoint serves. On a method it replaces the
+/// controller's own declaration. An endpoint with none, or a request that
+/// matches no endpoint (static files, unknown paths), serves this machine only.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true)]
+public sealed class AllowCallersAttribute(AgentCaller callers) : Attribute
+{
+    public AgentCaller Callers { get; } = callers;
+}
+
+/// <summary>
+/// Refuses (403) every request whose caller the endpoint doesn't declare.
+/// Fail closed: an unknown caller or an undeclared endpoint gets nothing more
+/// than this machine would.
+/// </summary>
+public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCallerMiddleware> logger)
+{
+    /// <summary>The libvirt "default" network every VM on this node is attached to.</summary>
+    private static readonly IPNetwork Bridge = IPNetwork.Parse("192.168.122.0/24");
+
+    /// <summary>The host's own address on that bridge.</summary>
+    private static readonly IPAddress BridgeHost = IPAddress.Parse("192.168.122.1");
+
+    public async Task InvokeAsync(HttpContext context)
+    {
+        var allowed = context.GetEndpoint()?.Metadata.GetMetadata<AllowCallersAttribute>()?.Callers
+                      ?? AgentCaller.Local;
+        var caller = Classify(context.Connection.RemoteIpAddress);
+
+        if ((allowed & caller) == 0)
+        {
+            logger.LogWarning(
+                "Refused {Method} {Path} from {Ip}: caller {Caller}, endpoint serves {Allowed}",
+                context.Request.Method, context.Request.Path,
+                context.Connection.RemoteIpAddress, caller, allowed);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        await next(context);
+    }
+
+    public static AgentCaller Classify(IPAddress? remote)
+    {
+        if (remote is null) return AgentCaller.None;
+        if (remote.IsIPv4MappedToIPv6) remote = remote.MapToIPv4();
+
+        if (IPAddress.IsLoopback(remote) || remote.Equals(BridgeHost)) return AgentCaller.Local;
+        if (Bridge.Contains(remote)) return AgentCaller.Bridge;
+
+        // Anything else arrives over the network: only the orchestrator and its
+        // Caddy have reason to call from there.
+        return AgentCaller.Orchestrator;
+    }
+}

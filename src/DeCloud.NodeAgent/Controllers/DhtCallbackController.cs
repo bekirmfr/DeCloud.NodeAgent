@@ -5,6 +5,7 @@ using DeCloud.Shared.Enums;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Cryptography;
 using System.Text;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -12,6 +13,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// Handles callbacks from DHT VMs when the DHT binary starts and obtains a peer ID.
 /// Mirrors the relay callback pattern (RelayNatCallbackController).
 /// </summary>
+[AllowCallers(AgentCaller.Bridge)]
 [ApiController]
 [Route("api/dht")]
 public class DhtCallbackController : ControllerBase

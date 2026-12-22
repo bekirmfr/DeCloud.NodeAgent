@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -19,6 +20,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// For CGNAT nodes (no local relay), the NodeAgent reaches the relay through
 /// the host's WireGuard tunnel at the relay's gateway IP (10.20.x.254).
 /// </summary>
+[AllowCallers(AgentCaller.Bridge)]
 [ApiController]
 [Route("api/relay")]
 public class WgMeshEnrollController : ControllerBase

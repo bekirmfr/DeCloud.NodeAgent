@@ -2,6 +2,7 @@
 using DeCloud.Shared.Enums;
 using Microsoft.AspNetCore.Mvc;
 using System.Collections.Concurrent;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -9,6 +10,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// Controller for receiving pushed commands from orchestrator
 /// Part of hybrid push-pull command delivery system
 /// </summary>
+[AllowCallers(AgentCaller.Orchestrator)]
 [ApiController]
 [Route("api/[controller]")]
 public class CommandsController : ControllerBase
@@ -80,6 +82,7 @@ public class CommandsController : ControllerBase
     /// Health check endpoint for push capability testing
     /// Used by orchestrator to verify node can receive pushes
     /// </summary>
+    [AllowCallers(AgentCaller.Orchestrator | AgentCaller.Local)]
     [HttpGet("health")]
     [ProducesResponseType(typeof(PushHealthResponse), 200)]
     public IActionResult HealthCheck()

@@ -5,6 +5,7 @@ using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.Shared.Contracts;
 using Microsoft.AspNetCore.Mvc;
 using Renci.SshNet;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -12,6 +13,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// WebSocket-based SSH proxy for browser-based terminal access to VMs.
 /// Supports password authentication (primary) and ephemeral key injection (optional).
 /// </summary>
+[AllowCallers(AgentCaller.Orchestrator)]
 [ApiController]
 [Route("api/vms")]
 public class SshProxyController : ControllerBase

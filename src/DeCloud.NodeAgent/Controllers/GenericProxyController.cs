@@ -1,6 +1,7 @@
 using DeCloud.NodeAgent.Core.Interfaces;
 using Microsoft.AspNetCore.Mvc;
 using System.Net.WebSockets;
+using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
 
@@ -18,6 +19,7 @@ namespace DeCloud.NodeAgent.Controllers;
 ///   /api/vms/{vmId}/proxy/ws/22                      - SSH over WebSocket
 ///   /api/vms/{vmId}/proxy/tcp/3306                   - MySQL over WebSocket
 /// </summary>
+[AllowCallers(AgentCaller.Orchestrator)]
 [ApiController]
 [Route("api/vms/{vmId}/proxy")]
 public class GenericProxyController : ControllerBase
