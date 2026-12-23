@@ -1393,7 +1393,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
     /// Register an updated VM overlay manifest from a lazysync cycle.
     /// POST /api/blockstore/manifest
     /// </summary>
-    public async Task<int?> RegisterManifestAsync(
+    public async Task<ManifestReceipt?> RegisterManifestAsync(
         string vmId,
         string rootCid,
         int version,
@@ -1438,7 +1438,9 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             }
 
             using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-            return body.RootElement.GetProperty("manifestVersion").GetInt32();
+            return new ManifestReceipt(
+                body.RootElement.GetProperty("manifestVersion").GetInt32(),
+                body.RootElement.TryGetProperty("confirmedVersion", out var confirmed) ? confirmed.GetInt32() : null);
         }
         catch (Exception ex)
         {
