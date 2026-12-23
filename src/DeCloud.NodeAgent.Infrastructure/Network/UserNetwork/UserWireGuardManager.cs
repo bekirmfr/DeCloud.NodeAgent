@@ -24,12 +24,24 @@ public class UserWireGuardManager : IUserWireGuardManager
     // Port allocation starts from 51821 (51820 is for relay)
     private int _nextPort = 51821;
 
+    // Where wg setconf reads its short-lived config file from.
+    private readonly string _configDir;
+
     public UserWireGuardManager(
         ICommandExecutor executor,
         ILogger<UserWireGuardManager> logger)
+        : this(executor, logger, "/etc/wireguard")
+    {
+    }
+
+    internal UserWireGuardManager(
+        ICommandExecutor executor,
+        ILogger<UserWireGuardManager> logger,
+        string configDir)
     {
         _executor = executor;
         _logger = logger;
+        _configDir = configDir;
     }
 
     public async Task<UserWireGuardConfig> EnsureUserNetworkAsync(
@@ -374,19 +386,32 @@ public class UserWireGuardManager : IUserWireGuardManager
             return;
         }
 
-        // Write temporary config file for wg setconf
+        // Write a short-lived config file for wg setconf. It holds the private
+        // key, so only root may read it. It goes in /etc/wireguard: Ubuntu's
+        // AppArmor profile for wg (Ubuntu 26.04) lets wg read nothing else, so
+        // a file in /tmp fails with "fopen: Permission denied".
         var configContent = $@"[Interface]
 PrivateKey = {config.PrivateKey}
 ListenPort = {config.ListenPort}
 ";
 
+        Directory.CreateDirectory(_configDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var tempFile = Path.Combine(
-            Path.GetTempPath(),
-            $"wg-{config.InterfaceName}-{Guid.NewGuid()}.conf");
+            _configDir,
+            $"{config.InterfaceName}.setconf-{Guid.NewGuid():N}");
 
         try
         {
-            await File.WriteAllTextAsync(tempFile, configContent, ct);
+            await using (var file = new FileStream(tempFile, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            }))
+            await using (var writer = new StreamWriter(file))
+            {
+                await writer.WriteAsync(configContent.AsMemory(), ct);
+            }
 
             // Configure WireGuard
             var setResult = await _executor.ExecuteAsync(
