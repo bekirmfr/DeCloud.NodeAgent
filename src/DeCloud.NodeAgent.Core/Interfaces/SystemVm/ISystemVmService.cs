@@ -66,8 +66,10 @@ public interface ISystemVmService
     Task<Dictionary<string, int>> GetTemplateRevisionsAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Capture the last N lines of systemd journal from inside a VM via guest-exec.
-    /// Best-effort with a short timeout — returns null if the guest agent is dead.
+    /// Capture the VM's last log lines (at most 8 KB) before it is deleted: the
+    /// systemd journal from inside the VM, or else the end of its console log on
+    /// the host. The console log also works when the guest agent is dead and for
+    /// VMs without systemd. Best-effort — returns null if neither is available.
     /// </summary>
-    Task<string?> CaptureVmJournalAsync(string vmId, int lines = 100, CancellationToken ct = default);
+    Task<string?> CaptureCrashLogAsync(string vmId, CancellationToken ct = default);
 }

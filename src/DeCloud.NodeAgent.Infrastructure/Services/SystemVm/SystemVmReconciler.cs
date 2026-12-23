@@ -351,19 +351,18 @@ public sealed class SystemVmReconciler : BackgroundService
                     role, vmId);
             }
 
-            // Capture VM journal for post-mortem (best-effort, 5s timeout).
-            // If the guest agent is dead, this returns null — DeletionReason
-            // and ServicesJson still provide host-side diagnostics.
+            // Capture the VM's last log lines for the post-mortem (best-effort).
+            // The console log on the host is deleted together with the VM.
             try
             {
-                var journal = await _systemVmService.CaptureVmJournalAsync(vmId, lines: 100, ct);
-                if (journal is not null)
-                    await _repository.SetCrashJournalAsync(vmId, journal);
+                var crashLog = await _systemVmService.CaptureCrashLogAsync(vmId, ct);
+                if (crashLog is not null)
+                    await _repository.SetCrashJournalAsync(vmId, crashLog);
             }
             catch (Exception ex)
             {
                 _logger.LogDebug(ex,
-                    "SystemVmReconciler [{Role}]: journal capture failed for {VmId} — non-fatal",
+                    "SystemVmReconciler [{Role}]: crash log capture failed for {VmId} — non-fatal",
                     role, vmId);
             }
 

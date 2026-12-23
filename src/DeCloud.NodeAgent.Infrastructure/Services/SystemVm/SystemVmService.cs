@@ -31,6 +31,7 @@ public sealed class SystemVmService : ISystemVmService
     private readonly IVmManager _vmManager;
     private readonly IObligationStateService _obligationState;
     private readonly ICommandExecutor _commandExecutor;
+    private readonly IVmGuestDiagnostics _diagnostics;
     private readonly ILogger<SystemVmService> _logger;
 
     /// <summary>
@@ -44,11 +45,13 @@ public sealed class SystemVmService : ISystemVmService
         IVmManager vmManager,
         IObligationStateService obligationState,
         ICommandExecutor commandExecutor,
+        IVmGuestDiagnostics diagnostics,
         ILogger<SystemVmService> logger)
     {
         _vmManager = vmManager;
         _obligationState = obligationState;
         _commandExecutor = commandExecutor;
+        _diagnostics = diagnostics;
         _logger = logger;
     }
 
@@ -137,7 +140,21 @@ public sealed class SystemVmService : ISystemVmService
         CancellationToken ct = default) =>
         _obligationState.GetSystemTemplateRevisionsAsync(ct);
 
-    public async Task<string?> CaptureVmJournalAsync(string vmId, int lines = 100, CancellationToken ct = default)
+    // Keeps the VM record in SQLite small.
+    private const int CrashLogMaxLength = 8192;
+
+    public async Task<string?> CaptureCrashLogAsync(string vmId, CancellationToken ct = default)
+    {
+        var journal = await CaptureJournalAsync(vmId, lines: 100, ct);
+        if (!string.IsNullOrEmpty(journal))
+            return journal;
+
+        var console = await _diagnostics.CaptureAsync(
+            vmId, DiagnosticSource.Console, CrashLogMaxLength, ct);
+        return console.Available ? console.Content : null;
+    }
+
+    private async Task<string?> CaptureJournalAsync(string vmId, int lines, CancellationToken ct)
     {
         try
         {
@@ -181,8 +198,8 @@ public sealed class SystemVmService : ISystemVmService
                 var decoded = Encoding.UTF8.GetString(
                     Convert.FromBase64String(outData.GetString() ?? ""));
                 var trimmed = decoded.Trim();
-                // Cap at 8KB to avoid bloating SQLite
-                return trimmed.Length > 8192 ? trimmed[..8192] : trimmed;
+                // Keep the end: the last lines are the ones about the failure.
+                return trimmed.Length > CrashLogMaxLength ? trimmed[^CrashLogMaxLength..] : trimmed;
             }
 
             return null;
