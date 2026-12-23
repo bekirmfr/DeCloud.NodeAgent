@@ -1,3 +1,4 @@
+using System.Net;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
@@ -12,6 +13,7 @@ namespace DeCloud.NodeAgent.Tests;
 public class LazysyncDaemonTests
 {
     private readonly List<int> _reported = new();
+    private int? _confirmed;
 
     /// <summary>
     /// A rebuilt VM starts counting at 1 on its new node. The orchestrator still holds
@@ -24,6 +26,7 @@ public class LazysyncDaemonTests
 
         Assert.Equal(new[] { 1, 35 }, _reported);
         Assert.Equal(35, state.Version);
+        Assert.Equal(33, _confirmed);
     }
 
     [Fact]
@@ -42,6 +45,28 @@ public class LazysyncDaemonTests
 
         Assert.Equal(new[] { 1 }, _reported);
         Assert.Equal(1, state.Version);
+        Assert.Null(_confirmed); // the block store must not take this for "none"
+    }
+
+    /// <summary>
+    /// The version must not be reported: it would name a block that no store has, and
+    /// that is not pushed again as long as the disk does not change there.
+    /// </summary>
+    [Fact]
+    public async Task RefusedBlock_EndsTheCycle()
+    {
+        var disk = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(disk, new byte[10]);
+            var daemon = Daemon(Mock.Of<IOrchestratorClient>(), new HttpClient(new FullStore()));
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => daemon.PushBlocksAsync(
+                "vm", disk, new() { (0, "bafkreiaaaaaaaaaaaaaaaa") }, "http://store", manifestVersion: 2, default));
+
+            Assert.Contains("507", error.Message);
+        }
+        finally { File.Delete(disk); }
     }
 
     /// <param name="orchestratorHolds">Null: the call fails.</param>
@@ -58,14 +83,22 @@ public class LazysyncDaemonTests
             {
                 _reported.Add(version);
                 if (orchestratorHolds is { } held) orchestratorHolds = Math.Max(held, version);
-                return orchestratorHolds;
+                return orchestratorHolds is { } v ? new ManifestReceipt(v, ConfirmedVersion: 33) : null;
             });
-        var daemon = new LazysyncDaemon(
-            null!, Mock.Of<ICommandExecutor>(), orchestrator.Object,
-            Options.Create(new LibvirtVmManagerOptions()), Mock.Of<IQmpClient>(), new HttpClient(),
-            NullLogger<LazysyncDaemon>.Instance);
 
-        await daemon.RegisterVersionAsync("vm", state, "root", new() { "cid" }, isSeeding: false, replicationFactor: 1, default);
+        _confirmed = await Daemon(orchestrator.Object, new HttpClient()).RegisterVersionAsync(
+            "vm", state, "root", new() { "cid" }, isSeeding: false, replicationFactor: 1, default);
         return state;
+    }
+
+    private static LazysyncDaemon Daemon(IOrchestratorClient orchestrator, HttpClient blockStore) => new(
+        null!, Mock.Of<ICommandExecutor>(), orchestrator,
+        Options.Create(new LibvirtVmManagerOptions()), Mock.Of<IQmpClient>(), blockStore,
+        NullLogger<LazysyncDaemon>.Instance);
+
+    private class FullStore : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.InsufficientStorage) { Content = new StringContent("storage full") });
     }
 }

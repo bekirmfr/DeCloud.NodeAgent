@@ -309,7 +309,7 @@ public class LazysyncDaemon : BackgroundService
 
             // Step 7: Report manifest to orchestrator
             var rootCid = ComputeRootCid(state.Chunks);
-            await RegisterVersionAsync(
+            var confirmedVersion = await RegisterVersionAsync(
                 vm.VmId, state, rootCid, changedChunks.Select(c => c.Cid).ToList(),
                 isSeeding, vm.Spec.ReplicationFactor, ct);
 
@@ -327,11 +327,12 @@ public class LazysyncDaemon : BackgroundService
             // Step 9: Persist state
             await SaveStateAsync(vm.VmId, state);
 
-            // Step 10: Notify local blockstore VM so its /manifests endpoint
-            // reflects the current manifest — populates the dashboard Resources table.
-            // Fire-and-forget: dashboard display is non-critical, never block the cycle.
+            // Step 10: Tell the local block store which blocks this version uses. Only from
+            // this can the stores know what to copy and which blocks are outdated.
+            // Fire-and-forget: every version brings the whole list, so the next one makes
+            // up for a lost one, and nothing is deleted in between.
             _ = NotifyBlockstoreManifestAsync(
-                blockstoreAddr, vm.VmId, rootCid, state, changedChunks, totalBytes,
+                blockstoreAddr, vm.VmId, rootCid, state, confirmedVersion, totalBytes,
                 vm.Spec.ReplicationFactor, ct);
 
             _logger.LogInformation(
@@ -380,7 +381,7 @@ public class LazysyncDaemon : BackgroundService
         string vmId,
         string rootCid,
         LazysyncState state,
-        List<(long Offset, string Cid)> changedChunks,
+        int? confirmedVersion,
         long totalBytes,
         int replicationFactor,
         CancellationToken ct)
@@ -397,7 +398,10 @@ public class LazysyncDaemon : BackgroundService
                 totalBytes,
                 resourceType = "VMOverlay",
                 resourceId = vmId,
-                chunkCids = changedChunks.Select(c => c.Cid).ToList(),
+                chunkCids = state.Chunks.Values.Distinct().ToList(),
+                allBlocks = true, // earlier versions of this agent sent only the changed ones
+                // Null when the orchestrator didn't say: the store then deletes nothing.
+                confirmedVersion,
                 replicationFactor
             };
 
@@ -409,14 +413,13 @@ public class LazysyncDaemon : BackgroundService
                 $"{blockstoreAddr}/manifests", content, ct);
 
             if (!response.IsSuccessStatusCode)
-                _logger.LogDebug(
+                _logger.LogWarning(
                     "VM {VmId}: blockstore manifest notify returned {Status}",
                     vmId, response.StatusCode);
         }
         catch (Exception ex)
         {
-            // Non-fatal — dashboard display only
-            _logger.LogDebug(ex, "VM {VmId}: blockstore manifest notify failed", vmId);
+            _logger.LogWarning(ex, "VM {VmId}: blockstore manifest notify failed", vmId);
         }
     }
 
@@ -425,24 +428,26 @@ public class LazysyncDaemon : BackgroundService
     /// counting at 1 here, while the orchestrator still holds the number the previous
     /// node reached and ignores anything not above it. Continue from that number, or
     /// this VM's new copies would go unnoticed until the count catches up.
+    /// Returns the version a lost VM would be rebuilt from, null if unknown.
     /// </summary>
-    internal async Task RegisterVersionAsync(
+    internal async Task<int?> RegisterVersionAsync(
         string vmId, LazysyncState state, string rootCid, List<string> changedCids,
         bool isSeeding, int replicationFactor, CancellationToken ct)
     {
-        Task<int?> Report() => _orchestratorClient.RegisterManifestAsync(
+        Task<ManifestReceipt?> Report() => _orchestratorClient.RegisterManifestAsync(
             vmId, rootCid, state.Version, changedCids, state.Chunks.Count, BlockSizeKb,
             state.TotalBytes, isSeeding, replicationFactor, state.Chunks, ct);
 
-        var known = await Report();
-        if (known > state.Version)
+        var receipt = await Report();
+        if (receipt?.Version > state.Version)
         {
             _logger.LogInformation(
                 "VM {VmId}: orchestrator already holds v{Known}, continuing from there instead of v{Version}",
-                vmId, known, state.Version);
-            state.Version = known.Value + 1;
-            await Report();
+                vmId, receipt.Version, state.Version);
+            state.Version = receipt.Version + 1;
+            receipt = await Report();
         }
+        return receipt?.ConfirmedVersion;
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -552,7 +557,7 @@ public class LazysyncDaemon : BackgroundService
     // Block push to local BlockStore VM
     // ═══════════════════════════════════════════════════════════════════════
 
-    private async Task PushBlocksAsync(
+    internal async Task PushBlocksAsync(
         string vmId, 
         string rawPath,
         List<(long Offset, string Cid)> changedChunks,
@@ -583,10 +588,11 @@ public class LazysyncDaemon : BackgroundService
 
             if (!response.IsSuccessStatusCode)
             {
+                // End the cycle: a version must not name a block that no store has. The
+                // state is not saved, so the next cycle pushes the changed blocks again.
                 var err = await response.Content.ReadAsStringAsync(ct);
-                _logger.LogWarning(
-                    "VM {VmId}: block push failed for CID {Cid}: HTTP {Status} — {Err}",
-                    vmId, cid[..16], response.StatusCode, err);
+                throw new InvalidOperationException(
+                    $"Block store refused block {cid[..16]}: HTTP {(int)response.StatusCode} {err.Trim()}");
             }
         }
     }

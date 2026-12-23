@@ -228,6 +228,12 @@ public class WireGuardPeer
 }
 
 /// <summary>
+/// What the orchestrator holds of a VM's block list. ConfirmedVersion is the one a lost
+/// VM is rebuilt from: 0 if there is none, null if the orchestrator is too old to say.
+/// </summary>
+public record ManifestReceipt(int Version, int? ConfirmedVersion);
+
+/// <summary>
 /// Communication with the orchestration layer
 /// </summary>
 public interface IOrchestratorClient
@@ -356,12 +362,12 @@ public interface IOrchestratorClient
     Task<bool> LogoutAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Report a new version of a VM's block list. Returns the version the orchestrator
-    /// holds afterwards, or null when the call failed. It ignores a version that is not
+    /// Report a new version of a VM's block list. Returns what the orchestrator holds
+    /// afterwards, or null when the call failed. It ignores a version that is not
     /// higher than its own, so a result above <paramref name="version"/> means this
     /// report was not stored.
     /// </summary>
-    Task<int?> RegisterManifestAsync(
+    Task<ManifestReceipt?> RegisterManifestAsync(
         string vmId,
         string rootCid,
         int version,
