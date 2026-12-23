@@ -11,6 +11,11 @@ namespace DeCloud.NodeAgent.Core.Interfaces
         string MachineId { get; }
         string Name { get; }
         string? PublicIp { get; }
+        /// <summary>
+        /// The public IP the operator set (settings.json <c>public_ip</c> or
+        /// <c>Node:PublicIp</c>). Null when the address was discovered instead.
+        /// </summary>
+        string? ConfiguredPublicIp { get; }
         string WalletAddress { get; }
         string Region { get; }
         string Zone { get; }

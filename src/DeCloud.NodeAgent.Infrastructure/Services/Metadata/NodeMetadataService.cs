@@ -16,6 +16,7 @@ public class NodeMetadataService : INodeMetadataService
     public string MachineId { get; private set; } = string.Empty;
     public string Name { get; private set; } = string.Empty;
     public string? PublicIp { get; private set; }
+    public string? ConfiguredPublicIp { get; private set; }
     public string WalletAddress { get; private set; } = string.Empty;
     public string Region { get; private set; } = string.Empty;
     public string Zone { get; private set; } = string.Empty;
@@ -271,7 +272,7 @@ public class NodeMetadataService : INodeMetadataService
                 throw new InvalidOperationException(
                     $"Configured public IP '{pinnedPublicIp}' (public_ip / Node:PublicIp) is not a valid IP address.");
             }
-            PublicIp = pinnedPublicIp.Trim();
+            PublicIp = ConfiguredPublicIp = pinnedPublicIp.Trim();
             _logger.LogInformation("Using configured public IP {PublicIp}", PublicIp);
         }
         else

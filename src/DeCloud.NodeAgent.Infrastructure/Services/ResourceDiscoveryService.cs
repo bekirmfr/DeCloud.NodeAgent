@@ -782,15 +782,24 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
     {
         var info = new NetworkInfo { Interfaces = new List<NetworkInterface>() };
 
-        // Get public IP (works on both platforms)
-        try
+        // Public IP: the operator's setting when there is one, the same address the
+        // node registers with, so the NAT verdict below is about the address the
+        // orchestrator actually uses. Otherwise ask ipify (works on both platforms).
+        if (_nodeMetadata.ConfiguredPublicIp is { } configuredPublicIp)
         {
-            var cmd = _isWindows ? "curl.exe" : "curl";
-            var publicIpResult = await _executor.ExecuteAsync(cmd, "-s --max-time 5 https://api.ipify.org", ct);
-            if (publicIpResult.Success)
-                info.PublicIp = publicIpResult.StandardOutput.Trim();
+            info.PublicIp = configuredPublicIp;
         }
-        catch { /* Optional */ }
+        else
+        {
+            try
+            {
+                var cmd = _isWindows ? "curl.exe" : "curl";
+                var publicIpResult = await _executor.ExecuteAsync(cmd, "-s --max-time 5 https://api.ipify.org", ct);
+                if (publicIpResult.Success)
+                    info.PublicIp = publicIpResult.StandardOutput.Trim();
+            }
+            catch { /* Optional */ }
+        }
 
         if (_isWindows)
         {
