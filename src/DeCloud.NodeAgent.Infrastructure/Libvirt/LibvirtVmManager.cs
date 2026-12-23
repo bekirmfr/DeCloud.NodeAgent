@@ -1582,7 +1582,8 @@ public class LibvirtVmManager : IVmManager
     /// <summary>
     /// The data disk of the VM's role, created empty if there is none yet. It lies outside
     /// the VM's directory, so deleting the VM leaves it. The guest formats it. QEMU locks
-    /// the file, so two VMs can never use it at the same time.
+    /// the file, so two VMs can never use it at the same time. An existing disk grows to the
+    /// size asked for, but never shrinks: that would cut off data.
     /// </summary>
     internal async Task<string?> EnsureDataDiskAsync(VmSpec spec, CancellationToken ct)
     {
@@ -1592,7 +1593,26 @@ public class LibvirtVmManager : IVmManager
         var path = Path.Combine(dir, $"{spec.Role.ToString().ToLowerInvariant()}.qcow2");
         if (File.Exists(path))
         {
-            _logger.LogInformation("VM {VmId}: keeping data disk {Path}", spec.Id, path);
+            var info = await _executor.ExecuteAsync("qemu-img", $"info --output=json \"{path}\"", ct);
+            if (!info.Success)
+                throw new InvalidOperationException($"Failed to read data disk: {info.StandardError}");
+            using var json = JsonDocument.Parse(info.StandardOutput);
+            var size = json.RootElement.GetProperty("virtual-size").GetInt64();
+
+            if (size < spec.DataDiskBytes)
+            {
+                var resize = await _executor.ExecuteAsync(
+                    "qemu-img", $"resize \"{path}\" {spec.DataDiskBytes}", ct);
+                if (!resize.Success)
+                    throw new InvalidOperationException($"Failed to grow data disk: {resize.StandardError}");
+            }
+            else
+            {
+                spec.DataDiskBytes = size;
+            }
+
+            _logger.LogInformation("VM {VmId}: keeping data disk {Path}, {OldBytes} -> {Bytes} bytes",
+                spec.Id, path, size, spec.DataDiskBytes);
             return path;
         }
 

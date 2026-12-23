@@ -26,6 +26,7 @@ public sealed class DataDiskTests : IDisposable
     private readonly Mock<ICommandExecutor> _commands = new();
     private readonly List<string> _run = [];
     private bool _diskCreationFails;
+    private long _virtualSize = 20L << 30;
 
     private string DataDisk => Path.Combine(_storage, "data", "blockstore.qcow2");
 
@@ -94,6 +95,25 @@ public sealed class DataDiskTests : IDisposable
         Assert.DoesNotContain(_run, c => c.Contains("--remove-all-storage"));
     }
 
+    [Theory]
+    [InlineData(10, 20, true)]  // the node now offers more: the disk grows
+    [InlineData(20, 20, false)]
+    [InlineData(40, 20, false)] // it offers less: shrinking would cut off blocks
+    public async Task AnExistingDataDisk_OnlyGrows(long hasGb, long wantsGb, bool grows)
+    {
+        var first = await CreateAsync(BlockStoreSpec());
+        await _manager.DeleteVmAsync(first);
+        _virtualSize = hasGb << 30;
+        var spec = BlockStoreSpec();
+        spec.DataDiskBytes = wantsGb << 30;
+
+        await CreateAsync(spec);
+
+        Assert.Equal(grows, _run.Contains($"qemu-img resize \"{DataDisk}\" {wantsGb << 30}"));
+        // What the node reports as used.
+        Assert.Equal(Math.Max(hasGb, wantsGb) << 30, spec.DataDiskBytes);
+    }
+
     [Fact]
     public async Task OtherVms_HaveNoDataDisk()
     {
@@ -150,6 +170,9 @@ public sealed class DataDiskTests : IDisposable
         _run.Add($"{command} {arguments}");
         if (command == "qemu-img" && _diskCreationFails)
             return new CommandResult { ExitCode = 1, StandardError = "no space left" };
+
+        if (command == "qemu-img" && arguments.StartsWith("info"))
+            return new CommandResult { StandardOutput = $$"""{"virtual-size": {{_virtualSize}}}""" };
 
         var made = command switch
         {
