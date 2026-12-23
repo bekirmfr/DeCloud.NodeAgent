@@ -16,7 +16,7 @@ and nothing in `src/` references this project.
 | Registration with a signed operator declaration (same message as `decloud register`) | `SimulatedVmManager`: VMs live in memory and the agent's SQLite; they go Provisioning → Running after `VmBootSeconds` and report every service Ready |
 | Login, heartbeats, settings-drift hash, command polling | `SimulatedResourceDiscovery`: reports the hardware in `Sim:*` |
 | Obligations, system templates, system-VM reconciler, artifact cache (downloads and verifies the real DHT binary) | `NoopNetworkManager`, `NoopUserWireGuardManager`, `NoopNatRuleManager`, `NoopPortForwardingManager`: keep state in memory, touch nothing |
-| BlockStore obligation and its system VM (only with `StorageGb` of 100 or more) | `SimulatedReplication`: joins the orchestrator as the DHT and BlockStore VMs, reports a list of blocks for each replicated VM, and answers "who has this block?" on port 8080. No block is stored or sent |
+| BlockStore obligation and its system VM (only with `StorageGb` of 100 or more) | `SimulatedReplication`: joins the orchestrator as the DHT and BlockStore VMs, reports a list of blocks for each replicated VM, and answers "which of these blocks do you have?" on port 5090 (block store) and "who has this block?" on port 8080 (DHT). No block is stored or sent |
 | Port security validation, audit log, API on port 5100 | `RefusingCommandExecutor`: every shell command fails (exit 127) and is logged as `Sim: refused host command` |
 
 Background services that only manage host resources (libvirt, guest agent,
@@ -44,14 +44,14 @@ Fake hardware (`Sim__*`): `CpuCores` 4, `BenchmarkScore` 1000, `MemoryGb` 8,
 `StorageGb` 80, `BandwidthMbps` 40, `VmBootSeconds` 3, `FailCreateFor`
 (comma-separated VM ids whose create fails, for failure tests),
 `VmDiskBlocks` 100 (blocks on a replicated VM's disk), `BlockCopies` 5
-(invented peers that hold each block, on top of the other nodes), `FirstSyncSeconds` 30 (from a VM being ready to
-its blocks being reported).
+(invented peers the DHT names for each block, on top of the other nodes), `FirstSyncSeconds` 30 (from a VM being ready to
+its blocks being reported), `RefillSeconds` 60 (a replaced block store is empty for this long, then has every block again).
 
 The defaults are chosen on purpose: 40 Mbps is below the relay threshold and
 80 GB is below the BlockStore threshold, so a simulated node gets only the DHT
 obligation. With `Sim__StorageGb=120` it also gets BlockStore, and can host
 replicated VMs. Copies are confirmed only if `Node__PublicIp` is a 10.20.x.x
-address, the only kind the orchestrator accepts from a DHT VM. That covers what the orchestrator does with block reports
+address, the only kind the orchestrator accepts from a DHT or BlockStore VM. That covers what the orchestrator does with block reports
 (confirming copies, billing them), not storing or moving blocks. Relay needs a
 real VM with a WireGuard server, which this level cannot provide.
 

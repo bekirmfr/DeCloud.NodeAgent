@@ -34,8 +34,10 @@ public sealed class SimOptions
     public int VmDiskBlocks { get; set; } = 100;
     /// <summary>Time from a VM being ready to its blocks being reported: the first copy takes a while.</summary>
     public int FirstSyncSeconds { get; set; } = 30;
-    /// <summary>Invented peers, on top of the other nodes, that hold a copy of every block.</summary>
+    /// <summary>Invented peers that the DHT names for every block, on top of the other nodes.</summary>
     public int BlockCopies { get; set; } = 5;
+    /// <summary>Time a block store that replaced an earlier one stays empty before it has all blocks again.</summary>
+    public int RefillSeconds { get; set; } = 60;
 
     /// <summary>VM ids whose next create should fail, comma-separated (failure injection for tests).</summary>
     public string FailCreateFor { get; set; } = string.Empty;
