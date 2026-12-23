@@ -796,8 +796,11 @@ public class LibvirtVmManager : IVmManager
             // audit / heartbeat) but are NOT used to fetch or verify anything.
             // The disk identity comes from the manifest CIDs, not the base URL.
             string diskPath;
+            string? dataDiskPath;
             try
             {
+                dataDiskPath = await EnsureDataDiskAsync(spec, ct);
+
                 if (spec.DiskChunkMap is { Count: > 0 })
                 {
                     // ── Migration path ────────────────────────────────────
@@ -954,7 +957,7 @@ public class LibvirtVmManager : IVmManager
             // STEP 4: Generate libvirt XML
             // =====================================================
             var vncPort = instance.VncPort ?? 5900;
-            var domainXml = GenerateLibvirtXml(spec, diskPath, cloudInitIso, vncPort);
+            var domainXml = GenerateLibvirtXml(spec, diskPath, dataDiskPath, cloudInitIso, vncPort);
 
             var xmlPath = Path.Combine(vmDir, "domain.xml");
             await File.WriteAllTextAsync(xmlPath, domainXml, ct);
@@ -1518,8 +1521,9 @@ public class LibvirtVmManager : IVmManager
             await UnbindFromVfioAsync(instance.Spec.GpuPciAddress, vmId, ct);
         }
 
-        // Undefine from libvirt
-        var undefResult = await _executor.ExecuteAsync("virsh", $"undefine {vmId} --remove-all-storage --nvram", ct);
+        // Undefine from libvirt. Not with --remove-all-storage: that could also delete the
+        // data disk, which outlives the VM. CleanupVmDirectory deletes the VM's own disk.
+        var undefResult = await _executor.ExecuteAsync("virsh", $"undefine {vmId} --nvram", ct);
 
         if (!undefResult.Success && !undefResult.StandardError.Contains("not found"))
         {
@@ -1573,6 +1577,46 @@ public class LibvirtVmManager : IVmManager
         }
 
         return VmOperationResult.Ok(vmId, VmStatus.Stopped);
+    }
+
+    /// <summary>
+    /// The data disk of the VM's role, created empty if there is none yet. It lies outside
+    /// the VM's directory, so deleting the VM leaves it. The guest formats it. QEMU locks
+    /// the file, so two VMs can never use it at the same time.
+    /// </summary>
+    internal async Task<string?> EnsureDataDiskAsync(VmSpec spec, CancellationToken ct)
+    {
+        if (spec.DataDiskBytes <= 0) return null;
+
+        var dir = Path.Combine(_options.VmStoragePath, "data");
+        var path = Path.Combine(dir, $"{spec.Role.ToString().ToLowerInvariant()}.qcow2");
+        if (File.Exists(path))
+        {
+            _logger.LogInformation("VM {VmId}: keeping data disk {Path}", spec.Id, path);
+            return path;
+        }
+
+        Directory.CreateDirectory(dir);
+        if (OperatingSystem.IsLinux())
+        {
+            // Same access as a VM directory (see CreateVmAsync).
+            await _executor.ExecuteAsync("chown", $"root:kvm \"{dir}\"", ct);
+            File.SetUnixFileMode(dir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute); // 0750
+        }
+
+        // Renamed once complete: a half-made file would be kept forever.
+        var newPath = path + ".new";
+        var result = await _executor.ExecuteAsync(
+            "qemu-img", $"create -f qcow2 \"{newPath}\" {spec.DataDiskBytes}", ct);
+        if (!result.Success)
+            throw new InvalidOperationException($"Failed to create data disk: {result.StandardError}");
+        File.Move(newPath, path);
+
+        _logger.LogInformation("VM {VmId}: created data disk {Path}, {Bytes} bytes",
+            spec.Id, path, spec.DataDiskBytes);
+        return path;
     }
 
     /// <summary>
@@ -2964,7 +3008,7 @@ public class LibvirtVmManager : IVmManager
                 </hostdev>";
     }
 
-    private string GenerateLibvirtXml(VmSpec spec, string diskPath, string? cloudInitIso, int vncPort)
+    private string GenerateLibvirtXml(VmSpec spec, string diskPath, string? dataDiskPath, string? cloudInitIso, int vncPort)
     {
         // ========================================
         // CPU SHARES CALCULATION
@@ -3094,6 +3138,19 @@ public class LibvirtVmManager : IVmManager
                 </cputune>";
                 break;
         }
+
+        // ========================================
+        // DATA DISK (roles that keep data across VMs)
+        // ========================================
+        // After vda: code that looks for "the disk of the VM" takes the first one.
+        // The guest finds it as /dev/disk/by-id/virtio-decloud-data.
+        var dataDisk = dataDiskPath is null ? "" : $@"
+            <disk type='file' device='disk'>
+              <driver name='qemu' type='qcow2'/>
+              <source file='{dataDiskPath}'/>
+              <target dev='vdb' bus='virtio'/>
+              <serial>decloud-data</serial>
+            </disk>";
 
         // ========================================
         // CLOUD-INIT ISO (if provided)
@@ -3254,7 +3311,7 @@ public class LibvirtVmManager : IVmManager
                   <driver name='qemu' type='qcow2'/>
                   <source file='{diskPath}'/>
                   <target dev='vda' bus='virtio'/>
-                </disk>{cloudInitDisk}
+                </disk>{dataDisk}{cloudInitDisk}
                 <interface type='network'>
                   <source network='default'/>
                   <model type='virtio'/>{bandwidthXml}

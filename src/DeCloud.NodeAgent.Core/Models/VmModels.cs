@@ -26,6 +26,12 @@ public class VmSpec
     public long MemoryBytes { get; set; } = 1024 * 1024 * 1024; // 1GB default
     public long DiskBytes { get; set; } = 10L * 1024 * 1024 * 1024; // 10GB default
 
+    /// <summary>
+    /// Size of a second disk that belongs to the role, not to this VM: it stays when the
+    /// VM is deleted, and the next VM of the role gets it. 0 = no such disk.
+    /// </summary>
+    public long DataDiskBytes { get; set; }
+
     // Quality tier and point cost
     public QualityTier QualityTier { get; set; } = QualityTier.Standard;  // 0=Guaranteed, 1=Standard, 3=Balanced, 3=Burstable
     public int ComputePointCost { get; set; } = 0; // Total points (vCPUs � pointsPerVCpu)
