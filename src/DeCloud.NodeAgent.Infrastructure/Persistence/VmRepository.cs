@@ -249,7 +249,9 @@ public class VmRepository : IDisposable
     }
 
     /// <summary>
-    /// Save or update a VM record
+    /// Save or update a VM record. Updates in place instead of replacing the row,
+    /// so DeletionReason and CrashJournal survive the saves that heartbeats and
+    /// checks do while the VM is being deleted.
     /// </summary>
     public async Task SaveVmAsync(VmInstance vm)
     {
@@ -257,7 +259,7 @@ public class VmRepository : IDisposable
         try
         {
             var sql = @"
-                INSERT OR REPLACE INTO VmRecords
+                INSERT INTO VmRecords
                 (VmId, Name, ServicesJson, OwnerId, QualityTier, ReplicationFactor, ComputePointCost,
                  VirtualCpuCores, MemoryBytes, DiskBytes,
                  State, IpAddress, MacAddress, VncPort, Pid,
@@ -271,6 +273,20 @@ public class VmRepository : IDisposable
                  @CreatedAt, @StartedAt, @StoppedAt, @LastUpdated, @DiskPath, @ConfigPath,
                  @BaseImageUrl, @BaseImageHash, @SshPublicKey, @EncryptedPassword,
                  @Category, @Role, @LabelsJson, @TargetNodeId, @ComplianceHold)
+                ON CONFLICT(VmId) DO UPDATE SET
+                    Name=excluded.Name, ServicesJson=excluded.ServicesJson, OwnerId=excluded.OwnerId,
+                    QualityTier=excluded.QualityTier, ReplicationFactor=excluded.ReplicationFactor,
+                    ComputePointCost=excluded.ComputePointCost,
+                    VirtualCpuCores=excluded.VirtualCpuCores, MemoryBytes=excluded.MemoryBytes,
+                    DiskBytes=excluded.DiskBytes, State=excluded.State, IpAddress=excluded.IpAddress,
+                    MacAddress=excluded.MacAddress, VncPort=excluded.VncPort, Pid=excluded.Pid,
+                    CreatedAt=excluded.CreatedAt, StartedAt=excluded.StartedAt,
+                    StoppedAt=excluded.StoppedAt, LastUpdated=excluded.LastUpdated,
+                    DiskPath=excluded.DiskPath, ConfigPath=excluded.ConfigPath,
+                    BaseImageUrl=excluded.BaseImageUrl, BaseImageHash=excluded.BaseImageHash,
+                    SshPublicKey=excluded.SshPublicKey, EncryptedPassword=excluded.EncryptedPassword,
+                    Category=excluded.Category, Role=excluded.Role, LabelsJson=excluded.LabelsJson,
+                    TargetNodeId=excluded.TargetNodeId, ComplianceHold=excluded.ComplianceHold
             ";
 
             using var cmd = _connection.CreateCommand();
