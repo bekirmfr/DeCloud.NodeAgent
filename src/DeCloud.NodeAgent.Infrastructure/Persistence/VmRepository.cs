@@ -25,7 +25,7 @@ public class VmRepository : IDisposable
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly bool _encrypted;
 
-    private const int CURRENT_SCHEMA_VERSION = 9; // Incremented when schema changes
+    private const int CURRENT_SCHEMA_VERSION = 10; // Incremented when schema changes
 
     public VmRepository(string databasePath, ILogger logger, string? encryptionKey = null)
     {
@@ -181,6 +181,7 @@ public class VmRepository : IDisposable
                 VirtualCpuCores INTEGER NOT NULL,
                 MemoryBytes INTEGER NOT NULL,
                 DiskBytes INTEGER NOT NULL,
+                DataDiskBytes INTEGER NOT NULL DEFAULT 0,
                 State TEXT NOT NULL,
                 IpAddress TEXT,
                 MacAddress TEXT,
@@ -238,6 +239,17 @@ public class VmRepository : IDisposable
                 c.ExecuteNonQuery();
             }
 
+            // v10: size of the role's data disk, so that it still counts as used
+            // storage after a restart of the agent.
+            if (fromVersion < 10 && !ColumnExists("VmRecords", "DataDiskBytes"))
+            {
+                using var c = _connection.CreateCommand();
+                c.Transaction = transaction;
+                c.CommandText =
+                    "ALTER TABLE VmRecords ADD COLUMN DataDiskBytes INTEGER NOT NULL DEFAULT 0";
+                c.ExecuteNonQuery();
+            }
+
             transaction.Commit();
         }
         catch (Exception ex)
@@ -261,14 +273,14 @@ public class VmRepository : IDisposable
             var sql = @"
                 INSERT INTO VmRecords
                 (VmId, Name, ServicesJson, OwnerId, QualityTier, ReplicationFactor, ComputePointCost,
-                 VirtualCpuCores, MemoryBytes, DiskBytes,
+                 VirtualCpuCores, MemoryBytes, DiskBytes, DataDiskBytes,
                  State, IpAddress, MacAddress, VncPort, Pid,
                  CreatedAt, StartedAt, StoppedAt, LastUpdated, DiskPath, ConfigPath,
                  BaseImageUrl, BaseImageHash, SshPublicKey, EncryptedPassword,
                  Category, Role, LabelsJson, TargetNodeId, ComplianceHold)
                 VALUES
                 (@VmId, @Name, @ServicesJson, @OwnerId, @QualityTier, @ReplicationFactor, @ComputePointCost,
-                 @VirtualCpuCores, @MemoryBytes, @DiskBytes,
+                 @VirtualCpuCores, @MemoryBytes, @DiskBytes, @DataDiskBytes,
                  @State, @IpAddress, @MacAddress, @VncPort, @Pid,
                  @CreatedAt, @StartedAt, @StoppedAt, @LastUpdated, @DiskPath, @ConfigPath,
                  @BaseImageUrl, @BaseImageHash, @SshPublicKey, @EncryptedPassword,
@@ -278,7 +290,7 @@ public class VmRepository : IDisposable
                     QualityTier=excluded.QualityTier, ReplicationFactor=excluded.ReplicationFactor,
                     ComputePointCost=excluded.ComputePointCost,
                     VirtualCpuCores=excluded.VirtualCpuCores, MemoryBytes=excluded.MemoryBytes,
-                    DiskBytes=excluded.DiskBytes, State=excluded.State, IpAddress=excluded.IpAddress,
+                    DiskBytes=excluded.DiskBytes, DataDiskBytes=excluded.DataDiskBytes, State=excluded.State, IpAddress=excluded.IpAddress,
                     MacAddress=excluded.MacAddress, VncPort=excluded.VncPort, Pid=excluded.Pid,
                     CreatedAt=excluded.CreatedAt, StartedAt=excluded.StartedAt,
                     StoppedAt=excluded.StoppedAt, LastUpdated=excluded.LastUpdated,
@@ -303,6 +315,7 @@ public class VmRepository : IDisposable
             cmd.Parameters.AddWithValue("@VirtualCpuCores", vm.Spec.VirtualCpuCores);
             cmd.Parameters.AddWithValue("@MemoryBytes", vm.Spec.MemoryBytes);
             cmd.Parameters.AddWithValue("@DiskBytes", vm.Spec.DiskBytes);
+            cmd.Parameters.AddWithValue("@DataDiskBytes", vm.Spec.DataDiskBytes);
             cmd.Parameters.AddWithValue("@State", vm.Status.ToString());
             cmd.Parameters.AddWithValue("@IpAddress", vm.Spec.IpAddress ?? (object)DBNull.Value);
             cmd.Parameters.AddWithValue("@MacAddress", vm.Spec.MacAddress ?? (object)DBNull.Value);
@@ -726,6 +739,7 @@ public class VmRepository : IDisposable
                     VirtualCpuCores = reader.GetInt32(reader.GetOrdinal("VirtualCpuCores")),
                     MemoryBytes = reader.GetInt64(reader.GetOrdinal("MemoryBytes")),
                     DiskBytes = reader.GetInt64(reader.GetOrdinal("DiskBytes")),
+                    DataDiskBytes = reader.GetInt64(reader.GetOrdinal("DataDiskBytes")),
                     IpAddress = GetNullableString(reader, "IpAddress"),
                     MacAddress = GetNullableString(reader, "MacAddress"),
                     BaseImageUrl = GetNullableString(reader, "BaseImageUrl"),

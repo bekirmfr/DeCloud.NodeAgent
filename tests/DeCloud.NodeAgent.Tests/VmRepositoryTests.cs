@@ -35,6 +35,33 @@ public sealed class VmRepositoryTests : IDisposable
         Assert.Equal(("renamed", "Stopped", "unhealthy", "last words"), ReadRow(vm.VmId));
     }
 
+    [Fact]
+    public async Task ADatabaseOfTheLastVersion_LearnsTheDataDiskAndKeepsItsVms()
+    {
+        var old = new VmInstance { VmId = Guid.NewGuid().ToString(), Name = "old", Status = VmStatus.Running };
+        using (var repository = new VmRepository(DbPath, NullLogger.Instance))
+            await repository.SaveVmAsync(old);
+        Execute("ALTER TABLE VmRecords DROP COLUMN DataDiskBytes; DELETE FROM SchemaVersion; INSERT INTO SchemaVersion VALUES (9, '')");
+
+        var blockStore = new VmInstance { VmId = Guid.NewGuid().ToString(), Name = "blockstore", Status = VmStatus.Running };
+        blockStore.Spec.DataDiskBytes = 10;
+        using (var repository = new VmRepository(DbPath, NullLogger.Instance))
+            await repository.SaveVmAsync(blockStore);
+
+        using var restarted = new VmRepository(DbPath, NullLogger.Instance);
+        var sizes = (await restarted.LoadAllVmsAsync()).ToDictionary(v => v.Name, v => v.Spec.DataDiskBytes);
+        Assert.Equal(new Dictionary<string, long> { ["old"] = 0, ["blockstore"] = 10 }, sizes);
+    }
+
+    private void Execute(string sql)
+    {
+        using var connection = new SqliteConnection($"Data Source={DbPath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
     private (string, string, string?, string?) ReadRow(string vmId)
     {
         using var connection = new SqliteConnection($"Data Source={DbPath};Mode=ReadOnly");
