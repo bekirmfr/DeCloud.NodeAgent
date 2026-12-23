@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
 using DeCloud.Shared.Models;
@@ -19,19 +20,24 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 ///
 ///   1. The DHT and BlockStore VMs: join the orchestrator with the token of this
 ///      node's obligation, as the real VMs do on boot.
-///   2. LazysyncDaemon: reports one manifest for each running replicated VM.
-///   3. The DHT VM's HTTP API on port 8080: says which peers hold a block.
+///   2. LazysyncDaemon: reports one manifest for each running replicated VM, and
+///      again when the orchestrator asks to start over (ReseedVm).
+///   3. The BlockStore VM's HTTP API on port 5090: says which blocks it holds.
+///   4. The DHT VM's HTTP API on port 8080: says which peers hold a block.
 ///
-/// The orchestrator accepts only a mesh address (10.20.x.x) from a DHT VM, so
+/// The orchestrator accepts only a mesh address (10.20.x.x) from these VMs, so
 /// copies are confirmed only when Node:PublicIp is one.
 ///
-/// No block is stored or sent. Every block "is held" by this node, by the other
-/// block stores the orchestrator knows, and by Sim:BlockCopies invented peers that
-/// belong to no node.
+/// No block is stored or sent. This node's block store "holds" every block it is
+/// asked about, except that one which replaces an earlier one starts empty and has
+/// them all after Sim:RefillSeconds. The DHT names this node, the other block stores
+/// the orchestrator knows, and Sim:BlockCopies invented peers that belong to no node;
+/// like the real one, it goes on naming a block store that has lost its blocks.
 /// </summary>
 public sealed class SimulatedReplication : BackgroundService
 {
-    private const int DhtApiPort = 8080;   // fixed in the orchestrator's LazysyncManager
+    private const int DhtApiPort = 8080;   // fixed in the orchestrator's VmSchedulerService
+    private const int BlockStoreApiPort = 5090;
     private const int BlockSizeKb = 1024;
 
     private readonly IVmManager _vms;
@@ -40,17 +46,20 @@ public sealed class SimulatedReplication : BackgroundService
     private readonly IOrchestratorClient _orchestrator;
     private readonly SimOptions _sim;
     private readonly string _orchestratorUrl;
+    private readonly string _vmStoragePath;
     private readonly ILogger<SimulatedReplication> _logger;
 
     private readonly Dictionary<string, DateTime> _readySince = new();
-    private readonly HashSet<string> _reported = new();
     private readonly HashSet<string> _joined = new();
     private volatile string _blockStorePeerId = "";
     private volatile string[] _otherPeerIds = [];
 
+    /// <summary>The block store VM seen last, and since when it holds the blocks.</summary>
+    private volatile Tuple<string, DateTime>? _store;
+
     public SimulatedReplication(
         IVmManager vms, IObligationStateService obligations, INodeMetadataService node,
-        IOrchestratorClient orchestrator, IOptions<SimOptions> sim, IConfiguration config,
+        IOrchestratorClient orchestrator, IOptions<SimOptions> sim, IOptions<LibvirtVmManagerOptions> libvirt, IConfiguration config,
         ILogger<SimulatedReplication> logger)
     {
         _vms = vms;
@@ -59,13 +68,14 @@ public sealed class SimulatedReplication : BackgroundService
         _orchestrator = orchestrator;
         _sim = sim.Value;
         _orchestratorUrl = config["OrchestratorClient:BaseUrl"]!.TrimEnd('/');
+        _vmStoragePath = libvirt.Value.VmStoragePath;
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        Task? dhtApi = null;
+        Task? apis = null;
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -74,7 +84,13 @@ public sealed class SimulatedReplication : BackgroundService
                 if (_vms.GetRunningSystemVm(VmRole.Dht) is { } dht &&
                     _vms.GetRunningSystemVm(VmRole.BlockStore) is { } store)
                 {
-                    dhtApi ??= ServeProvidersAsync(stoppingToken);
+                    if (_store?.Item1 != store.VmId)
+                        _store = Tuple.Create(store.VmId, _store == null
+                            ? DateTime.UtcNow
+                            : DateTime.UtcNow.AddSeconds(_sim.RefillSeconds));
+                    apis ??= Task.WhenAll(
+                        ServeAsync(DhtApiPort, AnswerProviders, stoppingToken),
+                        ServeAsync(BlockStoreApiPort, AnswerBlockStore, stoppingToken));
                     if (await JoinDhtAsync(http, dht.VmId, stoppingToken) &&
                         await JoinBlockStoreAsync(http, store.VmId, stoppingToken))
                         await ReportManifestsAsync(stoppingToken);
@@ -152,8 +168,13 @@ public sealed class SimulatedReplication : BackgroundService
         // The same VMs LazysyncDaemon would pick.
         foreach (var vm in _vms.GetRunningVms().Where(v =>
                      v.Spec.Role == VmRole.General && v.Spec.ReplicationFactor > 0 &&
-                     v.IsFullyReady && !_reported.Contains(v.VmId)))
+                     v.IsFullyReady))
         {
+            // Where the real daemon keeps its state. ReseedVm deletes it to have
+            // everything reported again.
+            var state = Path.Combine(_vmStoragePath, vm.VmId, "lazysync.json");
+            if (File.Exists(state)) continue;
+
             _readySince.TryAdd(vm.VmId, DateTime.UtcNow);
             if (DateTime.UtcNow - _readySince[vm.VmId] < TimeSpan.FromSeconds(_sim.FirstSyncSeconds)) continue;
 
@@ -170,17 +191,41 @@ public sealed class SimulatedReplication : BackgroundService
                     totalBytes: (long)chunks.Count * BlockSizeKb * 1024,
                     replicationFactor: vm.Spec.ReplicationFactor, chunkMap: chunks, ct: ct) != null)
             {
-                _reported.Add(vm.VmId);
+                Directory.CreateDirectory(Path.GetDirectoryName(state)!);
+                await File.WriteAllTextAsync(state, "{}", ct);
                 _logger.LogInformation("Sim: reported {Count} different blocks for VM {VmId}", _sim.VmDiskBlocks, vm.VmId);
             }
         }
     }
 
     /// <summary>GET /providers/{cid}, as the DHT VM answers it.</summary>
-    private async Task ServeProvidersAsync(CancellationToken ct)
+    private object? AnswerProviders(HttpListenerRequest request) => new
+    {
+        providers = Enumerable.Range(1, _sim.BlockCopies).Select(i => $"sim-remote-peer-{i}")
+            .Concat(_otherPeerIds)
+            .Prepend(_blockStorePeerId),
+    };
+
+    /// <summary>GET /health and POST /blocks/has, as the BlockStore VM answers them. No answer while none runs.</summary>
+    private object? AnswerBlockStore(HttpListenerRequest request)
+    {
+        if (_store is not { } store || _vms.GetRunningSystemVm(VmRole.BlockStore)?.VmId != store.Item1) return null;
+
+        if (request.Url!.AbsolutePath == "/health") return new { status = "ok", peerId = _blockStorePeerId };
+        if (request.Url.AbsolutePath != "/blocks/has") return null;
+
+        var asked = JsonDocument.Parse(request.InputStream).RootElement.GetProperty("cids")
+            .EnumerateArray().Select(c => c.GetString()!).ToArray();
+        return DateTime.UtcNow >= store.Item2
+            ? new { present = asked, missing = Array.Empty<string>() }
+            : new { present = Array.Empty<string>(), missing = asked };
+    }
+
+    /// <summary>Serves JSON on a port of this node. A null answer becomes HTTP 503.</summary>
+    private async Task ServeAsync(int port, Func<HttpListenerRequest, object?> answer, CancellationToken ct)
     {
         using var listener = new HttpListener();
-        listener.Prefixes.Add($"http://{_node.PublicIp}:{DhtApiPort}/");
+        listener.Prefixes.Add($"http://{_node.PublicIp}:{port}/");
         try
         {
             listener.Start();
@@ -188,18 +233,18 @@ public sealed class SimulatedReplication : BackgroundService
             while (!ct.IsCancellationRequested)
             {
                 var context = await listener.GetContextAsync();
-                var providers = Enumerable.Range(1, _sim.BlockCopies).Select(i => $"sim-remote-peer-{i}")
-                    .Concat(_otherPeerIds)
-                    .Prepend(_blockStorePeerId);
-                var body = JsonSerializer.SerializeToUtf8Bytes(new { providers });
-                context.Response.ContentType = "application/json";
-                await context.Response.OutputStream.WriteAsync(body, ct);
+                if (answer(context.Request) is { } body)
+                {
+                    context.Response.ContentType = "application/json";
+                    await context.Response.OutputStream.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(body), ct);
+                }
+                else context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
                 context.Response.Close();
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Sim: DHT API on port {Port} stopped; no copy will be confirmed", DhtApiPort);
+            _logger.LogError(ex, "Sim: API on port {Port} stopped; no copy will be confirmed", port);
         }
         catch (Exception) { /* shutting down */ }
     }
