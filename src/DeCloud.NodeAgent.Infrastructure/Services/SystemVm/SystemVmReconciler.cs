@@ -477,6 +477,23 @@ public sealed class SystemVmReconciler : BackgroundService
             _ => throw new ArgumentException($"Unknown role: {obligationRole}")
         };
 
+        // The blocks are other people's backup copies, so they must outlive this VM.
+        // The orchestrator sets how much of the node's allocated storage they get.
+        var dataDiskBytes = 0L;
+        if (obligationRole == ObligationRole.BlockStore)
+        {
+            var stateJson = await _obligationState.GetStateJsonAsync(obligationRole, ct);
+            if (stateJson is not null)
+                dataDiskBytes = JsonSerializer.Deserialize<BlockStoreObligationState>(stateJson, JsonOpts)!.StorageQuotaBytes;
+            if (dataDiskBytes <= 0)
+            {
+                _logger.LogWarning(
+                    "SystemVmReconciler [{Role}]: no storage quota received yet. Skipping Create this cycle.",
+                    obligationRole);
+                return;
+            }
+        }
+
         var vmSpec = new VmSpec
         {
             Id = vmId,
@@ -490,6 +507,7 @@ public sealed class SystemVmReconciler : BackgroundService
             DiskBytes = template.DiskBytes > 0
                                   ? template.DiskBytes
                                   : 2L * 1024 * 1024 * 1024,
+            DataDiskBytes = dataDiskBytes,
             QualityTier = template.QualityTier >= 0
                                   ? (QualityTier)template.QualityTier
                                   : QualityTier.Burstable,

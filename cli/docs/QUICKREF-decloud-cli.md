@@ -488,7 +488,8 @@ sudo decloud vm cleanup <vm-id> --force
 
 # If that doesn't work, manual cleanup
 sudo virsh destroy <vm-id>
-sudo virsh undefine <vm-id> --remove-all-storage
+sudo virsh undefine <vm-id> --nvram
+sudo rm -r /var/lib/decloud/vms/<vm-id>
 ```
 
 ## Keyboard Shortcuts

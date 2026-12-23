@@ -1,0 +1,186 @@
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using DeCloud.NodeAgent.Core.Interfaces;
+using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.NodeAgent.Core.Models;
+using DeCloud.NodeAgent.Infrastructure.Libvirt;
+using DeCloud.NodeAgent.Infrastructure.Persistence;
+using DeCloud.NodeAgent.Infrastructure.Services;
+using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
+using DeCloud.Shared.Contracts;
+using DeCloud.Shared.Enums;
+using DeCloud.Shared.Models;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using Xunit;
+
+namespace DeCloud.NodeAgent.Tests;
+
+public sealed class DataDiskTests : IDisposable
+{
+    private readonly string _storage = Directory.CreateTempSubdirectory("data-disk-").FullName;
+    private readonly VmRepository _repository;
+    private readonly LibvirtVmManager _manager;
+    private readonly Mock<ICommandExecutor> _commands = new();
+    private readonly List<string> _run = [];
+    private bool _diskCreationFails;
+    private long _virtualSize = 20L << 30;
+
+    private string DataDisk => Path.Combine(_storage, "data", "blockstore.qcow2");
+
+    public DataDiskTests()
+    {
+        _commands
+            .Setup(c => c.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string command, string arguments, CancellationToken _) => Run(command, arguments));
+        _commands
+            .Setup(c => c.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string command, string arguments, TimeSpan _, CancellationToken _) => Run(command, arguments));
+
+        var images = new Mock<IImageManager>();
+        images.Setup(i => i.EnsureImageAvailableAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new EnsureImageResult("/base.img", new string('a', 64)));
+        images.Setup(i => i.CreateOverlayDiskAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string vmId, long _, CancellationToken _) => Path.Combine(_storage, vmId, "disk.qcow2"));
+
+        var cleaner = new Mock<ICloudInitCleaner>();
+        cleaner.Setup(c => c.CleanAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CloudInitCleanResult { Success = true, MethodUsed = CleanMethod.Skipped });
+
+        var node = new Mock<INodeStateService>();
+        node.Setup(n => n.IsFullyInitialized).Returns(true);
+        node.Setup(n => n.SchedulingConfig).Returns(new AgentSchedulingConfig { Version = 1 });
+        node.Setup(n => n.PerformanceEvaluation).Returns(new NodePerformanceEvaluation { TotalComputePoints = 16 });
+
+        _repository = new VmRepository(Path.Combine(_storage, "vms.db"), NullLogger.Instance);
+        _manager = new LibvirtVmManager(
+            _commands.Object,
+            images.Object,
+            cleaner.Object,
+            Options.Create(new LibvirtVmManagerOptions
+            {
+                VmStoragePath = _storage,
+                ImageCachePath = Path.Combine(_storage, "images"),
+                ReconcileOnStartup = false,
+            }),
+            _repository,
+            Mock.Of<IUserWireGuardManager>(),
+            node.Object,
+            new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
+            NullLogger<LibvirtVmManager>.Instance);
+    }
+
+    public void Dispose()
+    {
+        _repository.Dispose();
+        SqliteConnection.ClearAllPools();
+        Directory.Delete(_storage, recursive: true);
+    }
+
+    [Fact]
+    public async Task TheNextVm_GetsTheDataOfTheDeletedOne()
+    {
+        var first = await CreateAsync(BlockStoreSpec());
+        File.WriteAllText(DataDisk, "blocks");
+
+        Assert.True((await _manager.DeleteVmAsync(first)).Success);
+        var second = await CreateAsync(BlockStoreSpec());
+
+        Assert.False(Directory.Exists(Path.Combine(_storage, first)));
+        Assert.Equal("blocks", File.ReadAllText(DataDisk));
+        Assert.Equal(new[] { Path.Combine(_storage, second, "disk.qcow2"), DataDisk }, DisksOf(second));
+        // This option can also delete the data disk.
+        Assert.DoesNotContain(_run, c => c.Contains("--remove-all-storage"));
+    }
+
+    [Theory]
+    [InlineData(10, 20, true)]  // the node now offers more: the disk grows
+    [InlineData(20, 20, false)]
+    [InlineData(40, 20, false)] // it offers less: shrinking would cut off blocks
+    public async Task AnExistingDataDisk_OnlyGrows(long hasGb, long wantsGb, bool grows)
+    {
+        var first = await CreateAsync(BlockStoreSpec());
+        await _manager.DeleteVmAsync(first);
+        _virtualSize = hasGb << 30;
+        var spec = BlockStoreSpec();
+        spec.DataDiskBytes = wantsGb << 30;
+
+        await CreateAsync(spec);
+
+        Assert.Equal(grows, _run.Contains($"qemu-img resize \"{DataDisk}\" {wantsGb << 30}"));
+        // What the node reports as used.
+        Assert.Equal(Math.Max(hasGb, wantsGb) << 30, spec.DataDiskBytes);
+    }
+
+    [Fact]
+    public async Task OtherVms_HaveNoDataDisk()
+    {
+        var spec = BlockStoreSpec();
+        spec.Role = VmRole.Dht;
+        spec.DataDiskBytes = 0;
+
+        var id = await CreateAsync(spec);
+
+        Assert.Single(DisksOf(id));
+        Assert.False(Directory.Exists(Path.Combine(_storage, "data")));
+    }
+
+    [Fact]
+    public async Task WithoutItsDataDisk_TheVmIsNotCreated()
+    {
+        _diskCreationFails = true;
+
+        var result = await _manager.CreateVmAsync(BlockStoreSpec());
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(DataDisk));
+        Assert.DoesNotContain(_run, c => c.StartsWith("virsh define"));
+    }
+
+    private static VmSpec BlockStoreSpec() => new()
+    {
+        Id = Guid.NewGuid().ToString(),
+        Name = "blockstore",
+        Category = VmCategory.System,
+        Role = VmRole.BlockStore,
+        BaseImageUrl = "https://example.com/base.img",
+        CloudInitUserData = "#cloud-config\n",
+        ComputePointCost = 1,
+        DataDiskBytes = 20L * 1024 * 1024 * 1024,
+    };
+
+    private async Task<string> CreateAsync(VmSpec spec)
+    {
+        var result = await _manager.CreateVmAsync(spec);
+        Assert.True(result.Success, result.ErrorMessage);
+        return spec.Id;
+    }
+
+    private string[] DisksOf(string vmId) =>
+        XDocument.Load(Path.Combine(_storage, vmId, "domain.xml")).Descendants("disk")
+            .Where(d => d.Attribute("device")!.Value == "disk")
+            .Select(d => d.Element("source")!.Attribute("file")!.Value)
+            .ToArray();
+
+    /// <summary>Every command succeeds, and the ones that make a file make it.</summary>
+    private CommandResult Run(string command, string arguments)
+    {
+        _run.Add($"{command} {arguments}");
+        if (command == "qemu-img" && _diskCreationFails)
+            return new CommandResult { ExitCode = 1, StandardError = "no space left" };
+
+        if (command == "qemu-img" && arguments.StartsWith("info"))
+            return new CommandResult { StandardOutput = $$"""{"virtual-size": {{_virtualSize}}}""" };
+
+        var made = command switch
+        {
+            "qemu-img" => Regex.Match(arguments, "^create -f qcow2 \"([^\"]+)\""),
+            "genisoimage" => Regex.Match(arguments, "-output \"?([^\" ]+)"),
+            _ => System.Text.RegularExpressions.Match.Empty,
+        };
+        if (made.Success) File.WriteAllText(made.Groups[1].Value, "");
+        return new CommandResult();
+    }
+}

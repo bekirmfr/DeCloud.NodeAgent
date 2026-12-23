@@ -304,17 +304,13 @@ cleanup_vm() {
     # Step 2: Undefine VM from libvirt
     if [ "$vm_state" != "not_found" ]; then
         if [ "$DRY_RUN" = true ]; then
-            log INFO "[DRY-RUN] Would undefine VM from libvirt with: virsh undefine $vm_id --remove-all-storage --nvram"
+            log INFO "[DRY-RUN] Would undefine VM from libvirt with: virsh undefine $vm_id --nvram"
         else
             log INFO "Undefining VM from libvirt..."
             
-            # Try with all options first
-            if virsh undefine "$vm_id" --remove-all-storage --nvram 2>/dev/null; then
-                log SUCCESS "VM undefined successfully (with storage removal)"
-            elif virsh undefine "$vm_id" --remove-all-storage 2>/dev/null; then
-                log SUCCESS "VM undefined successfully (with storage removal, no NVRAM)"
-            elif virsh undefine "$vm_id" 2>/dev/null; then
-                log SUCCESS "VM undefined successfully (manual storage cleanup needed)"
+            # The disks are deleted with the VM directory (step 3)
+            if virsh undefine "$vm_id" --nvram 2>/dev/null; then
+                log SUCCESS "VM undefined successfully"
             else
                 log WARN "Failed to undefine VM from libvirt (may not exist)"
             fi

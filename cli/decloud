@@ -2410,7 +2410,7 @@ _vm_cleanup_one() {
     fi
 
     virsh destroy  "$vm_id" 2>/dev/null || true
-    virsh undefine "$vm_id" --remove-all-storage 2>/dev/null || true
+    virsh undefine "$vm_id" --nvram 2>/dev/null || true
     [[ -d "$VM_STORAGE_PATH/$vm_id" ]] && rm -rf "${VM_STORAGE_PATH:?}/${vm_id:?}" || true
 
     log_success "VM $vm_id cleaned up (local only -- DB row NOT cleared)"
@@ -2440,7 +2440,7 @@ _vm_cleanup_all() {
         log_info "Cleaning up: $v"
         if ! $dry_run; then
             virsh destroy  "$v" 2>/dev/null || true
-            virsh undefine "$v" --remove-all-storage 2>/dev/null || true
+            virsh undefine "$v" --nvram 2>/dev/null || true
             [[ -d "$VM_STORAGE_PATH/$v" ]] && rm -rf "${VM_STORAGE_PATH:?}/${v:?}" || true
         fi
         (( success++ ))

@@ -205,7 +205,7 @@ public class HeartbeatService : BackgroundService
                         QualityTier = (int)vm.Spec.QualityTier,
                         ComputePointCost = vm.Spec.ComputePointCost,
                         MemoryBytes = vm.Spec.MemoryBytes,
-                        DiskBytes = vm.Spec.DiskBytes,
+                        DiskBytes = vm.Spec.DiskBytes + vm.Spec.DataDiskBytes,
                         GpuMode = (int)vm.Spec.GpuMode,
                         GpuVramBytes = vm.Spec.GpuVramBytes ?? 0L,
                         VirtualCpuUsagePercent = usage?.CpuPercent ?? 0,
