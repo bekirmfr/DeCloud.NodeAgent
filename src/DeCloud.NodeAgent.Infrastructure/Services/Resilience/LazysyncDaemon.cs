@@ -272,6 +272,7 @@ public class LazysyncDaemon : BackgroundService
                 vm.VmId, newOverlayNode);
 
             List<(long Offset, string Cid)> changedChunks;
+            List<long> zeroedChunks;
             long totalBytes;
             var isSeeding = state.Version == 0;
 
@@ -279,9 +280,9 @@ public class LazysyncDaemon : BackgroundService
             using (var disk = await FrozenDisk.OpenAsync(diskPath, FrozenDiskSocket, ct))
             {
                 // ── Step 2-4: Scan, compute CIDs, diff against manifest ────────────
-                (changedChunks, totalBytes) = await ScanChunksAsync(disk, state, ct);
+                (changedChunks, zeroedChunks, totalBytes) = await ScanChunksAsync(disk, state, ct);
 
-                if (changedChunks.Count == 0)
+                if (changedChunks.Count == 0 && zeroedChunks.Count == 0)
                 {
                     _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
                     return;
@@ -297,6 +298,8 @@ public class LazysyncDaemon : BackgroundService
             // Step 6: Update state
             foreach (var (offset, cid) in changedChunks)
                 state.Chunks[offset] = cid;
+            foreach (var offset in zeroedChunks)
+                state.Chunks.Remove(offset);
             state.Version++;
             state.TotalBytes = totalBytes;
             state.LastSyncAt = DateTime.UtcNow;
@@ -330,8 +333,8 @@ public class LazysyncDaemon : BackgroundService
                 vm.Spec.ReplicationFactor, ct);
 
             _logger.LogInformation(
-                "VM {VmId}: lazysync v{Version} — {Changed} changed / {Total} chunks, {Bytes} bytes",
-                vm.VmId, state.Version, changedChunks.Count, state.Chunks.Count, totalBytes);
+                "VM {VmId}: lazysync v{Version} — {Changed} changed, {Zeroed} now zero / {Total} chunks, {Bytes} bytes",
+                vm.VmId, state.Version, changedChunks.Count, zeroedChunks.Count, state.Chunks.Count, totalBytes);
         }
         finally
         {
@@ -447,10 +450,16 @@ public class LazysyncDaemon : BackgroundService
     // Chunk scan + CID computation
     // ═══════════════════════════════════════════════════════════════════════
 
-    private async Task<(List<(long Offset, string Cid)> Changed, long TotalBytes)>
+    /// <returns>
+    /// Changed: blocks with new content. Zeroed: blocks that had content at the last sync and
+    /// are all zeros now. A block that is not in the list is zeros on a rebuilt disk, so these
+    /// must leave it, or a rebuild would bring their old content back.
+    /// </returns>
+    internal static async Task<(List<(long Offset, string Cid)> Changed, List<long> Zeroed, long TotalBytes)>
         ScanChunksAsync(FrozenDisk disk, LazysyncState state, CancellationToken ct)
     {
         var changed = new List<(long Offset, string Cid)>();
+        var zeroed = new List<long>();
         long totalBytes = 0;
         var buf = new byte[BlockSizeBytes];
 
@@ -467,6 +476,7 @@ public class LazysyncDaemon : BackgroundService
             // here, same as a hole in a fresh-deploy overlay).
             if (IsAllZero(buf, read))
             {
+                if (state.Chunks.ContainsKey(offset)) zeroed.Add(offset);
                 offset += read;
                 continue;
             }
@@ -481,7 +491,7 @@ public class LazysyncDaemon : BackgroundService
             offset += read;
         }
 
-        return (changed, totalBytes);
+        return (changed, zeroed, totalBytes);
     }
 
     private static bool IsAllZero(byte[] buf, int count) =>
