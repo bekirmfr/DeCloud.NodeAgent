@@ -77,7 +77,8 @@ public class ObligationEnvironmentController : ControllerBase
     /// given system VM role.
     ///
     /// <para>Returns 404 if no template has been received for this role yet
-    /// (node not yet registered / template not pushed). The watcher treats
+    /// (node not yet registered / template not pushed), and 503 while the node
+    /// has no relay to derive the VM's address from. The watcher treats
     /// any non-200 response as a transient error and retries next tick.</para>
     /// </summary>
     [HttpGet("{role}/environment")]
@@ -131,14 +132,21 @@ public class ObligationEnvironmentController : ControllerBase
         var values = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var scopes = new SortedDictionary<string, string>(StringComparer.Ordinal);
 
-        // Pre-fetch relay config once per request — shared by any dynamic
-        // that needs it (currently DHT_ADVERTISE_IP). Returns null on
-        // transient unavailability; affected dynamics resolve to "" and
-        // the watcher detects the transition via generation diff.
-        // Skipped for relay role (relay is the relay).
+        // Pre-fetch relay config once per request — shared by the dynamics that
+        // need it (the advertise IPs). Skipped for relay role (relay is the relay).
         NodeRelayConfig? relayConfig = null;
         if (role != "relay")
+        {
             relayConfig = await _relayConfigProvider.TryGetAsync(role, ct);
+            if (relayConfig is null)
+            {
+                // No relay right now, so the VM's address is not known. An empty
+                // address would be a change to the watcher: it would restart the
+                // program now, and once more when the relay is back.
+                Response.Headers.RetryAfter = "60";
+                return StatusCode(503, "Relay not available. The VM keeps its current values.");
+            }
+        }
 
         foreach (var variable in dynamicVars)
         {
@@ -200,9 +208,7 @@ public class ObligationEnvironmentController : ControllerBase
 
     /// <summary>
     /// Derives the bare IP address from a tunnel IP that may include a CIDR
-    /// suffix (e.g. "10.30.0.248/24" → "10.30.0.248"). Returns "" when the
-    /// relay config is null (transient unavailability — the watcher's
-    /// generation-diff handles the eventual transition).
+    /// suffix (e.g. "10.30.0.248/24" → "10.30.0.248").
     /// </summary>
     private static string DeriveAdvertiseIp(NodeRelayConfig? cfg)
     {
