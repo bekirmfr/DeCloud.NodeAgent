@@ -47,19 +47,20 @@ readonly SERVICE_NAME="decloud-node-agent"
 # Node agent API (overridable via env)
 NODE_AGENT_URL="${NODE_AGENT_URL:-http://localhost:5100}"
 
-# VmState enum — matches VmState in VmModels.cs (index order)
+# VmStatus enum of DeCloud.Shared (Enums/VmStatus.cs), same order
 readonly -a VM_STATE_NAMES=(
-    "Pending"    # 0
-    "Creating"   # 1
-    "Starting"   # 2
-    "Running"    # 3
-    "Paused"     # 4
-    "Stopping"   # 5
-    "Stopped"    # 6
-    "Failed"     # 7
-    "NotFound"   # 8
-    "Deleted"    # 9
-    "Migrating"  # 10
+    "Pending"       # 0
+    "Scheduling"    # 1
+    "Provisioning"  # 2
+    "Running"       # 3
+    "Paused"        # 4
+    "Suspended"     # 5
+    "Stopping"      # 6
+    "Stopped"       # 7
+    "Deleting"      # 8
+    "Deleted"       # 9
+    "Migrating"     # 10
+    "Error"         # 11
 )
 
 # Colors
@@ -171,7 +172,7 @@ get_machine_id() {
     fi
 }
 
-# Convert VmState integer to human-readable name
+# Convert VmStatus integer to human-readable name
 vm_state_name() {
     local idx="${1:-}"
     if [[ "$idx" =~ ^[0-9]+$ ]] && [[ "$idx" -lt "${#VM_STATE_NAMES[@]}" ]]; then
@@ -2279,10 +2280,10 @@ cmd_vm_list() {
                 local state_name mem_hr
                 state_name=$(vm_state_name "$state")
                 mem_hr=$(human_bytes "$membytes")
-                printf "%-38s  %-24s  %-10s  %s vCPU  %s\n" "$vmid" "$name" "$state_name" "$cpus" "$mem_hr"
+                printf "%-38s  %-24s  %-12s  %s vCPU  %s\n" "$vmid" "$name" "$state_name" "$cpus" "$mem_hr"
             done | (
-                echo -e "${BOLD}VM ID                                   NAME                      STATE       CPU        MEMORY${NC}"
-                echo    "──────────────────────────────────────  ────────────────────────  ──────────  ─────────  ──────────"
+                echo -e "${BOLD}VM ID                                   NAME                      STATE         CPU        MEMORY${NC}"
+                echo    "──────────────────────────────────────  ────────────────────────  ────────────  ─────────  ──────────"
                 cat
             )
         fi

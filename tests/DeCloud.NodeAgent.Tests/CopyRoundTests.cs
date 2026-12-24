@@ -48,7 +48,7 @@ public sealed class CopyRoundTests : IAsyncLifetime
                 ImageCachePath = Path.Combine(_storage, "images"),
                 ReconcileOnStartup = false,
             }),
-            _repository, Mock.Of<IUserWireGuardManager>(), Mock.Of<INodeStateService>(),
+            _repository, Mock.Of<IUserWireGuardManager>(), Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(),
             new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
         await _manager.InitializeAsync();
@@ -112,7 +112,7 @@ public sealed class CopyRoundTests : IAsyncLifetime
         qmp.Setup(q => q.FsFreezeAsync(VmId, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("timed out"));
         var daemon = new LazysyncDaemon(
             _manager, Mock.Of<ICommandExecutor>(), Mock.Of<IOrchestratorClient>(),
-            Options.Create(new LibvirtVmManagerOptions()), qmp.Object, new HttpClient(), NullLogger<LazysyncDaemon>.Instance);
+            Options.Create(new LibvirtVmManagerOptions()), qmp.Object, Mock.Of<IObligationStateService>(), new HttpClient(), NullLogger<LazysyncDaemon>.Instance);
 
         await daemon.RunUnderGuestFreezeAsync(VmId, () => Task.FromResult(0), default);
 

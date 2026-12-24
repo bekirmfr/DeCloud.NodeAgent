@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DeCloud.NodeAgent.Core.Interfaces;
@@ -9,6 +11,7 @@ using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
+using DeCloud.Shared.Json;
 using DeCloud.Shared.Models;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -21,6 +24,7 @@ namespace DeCloud.NodeAgent.Tests;
 public sealed class DataDiskTests : IDisposable
 {
     private readonly string _storage = Directory.CreateTempSubdirectory("data-disk-").FullName;
+    private readonly Mock<IObligationStateService> _obligations = new();
     private readonly VmRepository _repository;
     private readonly LibvirtVmManager _manager;
     private readonly Mock<ICommandExecutor> _commands = new();
@@ -68,6 +72,7 @@ public sealed class DataDiskTests : IDisposable
             _repository,
             Mock.Of<IUserWireGuardManager>(),
             node.Object,
+            _obligations.Object,
             new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
     }
@@ -137,6 +142,61 @@ public sealed class DataDiskTests : IDisposable
         Assert.False(result.Success);
         Assert.False(File.Exists(DataDisk));
         Assert.DoesNotContain(_run, c => c.StartsWith("virsh define"));
+    }
+
+    /// <summary>
+    /// The store refuses to delete a VM's blocks without the key of its node.
+    /// </summary>
+    [Fact]
+    public async Task DeletingAVm_ShowsTheStoreTheKeyOfThisNode()
+    {
+        _obligations.Setup(o => o.GetStateJsonAsync("blockstore", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(JsonSerializer.Serialize(new BlockStoreObligationState { AuthToken = "key" }, JsonOptions.Wire));
+        using var store = new HttpListener { Prefixes = { "http://127.0.0.1:5090/" } };
+        store.Start();
+        var asked = Task.Run(async () =>
+        {
+            var call = await store.GetContextAsync();
+            call.Response.StatusCode = 204;
+            call.Response.Close();
+            return $"{call.Request.HttpMethod} {call.Request.Url!.AbsolutePath} {call.Request.Headers["Authorization"]}";
+        });
+        var storeVm = await CreateAsync(BlockStoreSpec());
+        var running = (await _manager.GetVmAsync(storeVm))!;
+        running.Spec.IpAddress = "127.0.0.1";
+        running.Status = VmStatus.Running;
+        var customer = await CreateAsync(CustomerSpec());
+
+        Assert.True((await _manager.DeleteVmAsync(customer)).Success);
+
+        Assert.Equal($"DELETE /owners/{customer} Bearer key", await asked.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    /// <summary>
+    /// A customer VM may use only the address it got from the host; the relay forwards
+    /// packets of others.
+    /// </summary>
+    [Fact]
+    public async Task OnlyCustomerVms_GetTheAddressFilter()
+    {
+        var customer = FilterOf(await CreateAsync(CustomerSpec()));
+        Assert.Equal("clean-traffic", customer?.Attribute("filter")?.Value);
+        Assert.Equal(new[] { "CTRL_IP_LEARNING=dhcp", "DHCPSERVER=192.168.122.1" },
+            customer!.Elements("parameter").Select(p => $"{p.Attribute("name")!.Value}={p.Attribute("value")!.Value}"));
+
+        Assert.Null(FilterOf(await CreateAsync(BlockStoreSpec())));
+    }
+
+    private XElement? FilterOf(string vmId) =>
+        XDocument.Load(Path.Combine(_storage, vmId, "domain.xml")).Descendants("interface").Single().Element("filterref");
+
+    private static VmSpec CustomerSpec()
+    {
+        var spec = BlockStoreSpec();
+        spec.Category = VmCategory.Tenant;
+        spec.Role = VmRole.General;
+        spec.DataDiskBytes = 0;
+        return spec;
     }
 
     private static VmSpec BlockStoreSpec() => new()
