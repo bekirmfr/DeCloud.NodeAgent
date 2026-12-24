@@ -40,8 +40,8 @@ namespace DeCloud.NodeAgent.Services;
 ///   5. POST each new block to the local BlockStore VM HTTP API (POST /blocks).
 ///   6. Update the in-memory + on-disk manifest state.
 ///   7. POST updated manifest to the orchestrator.
-///   8. DeleteSnapshotNodeAsync — merges the new overlay back into disk.qcow2
-///      (blockdev-snapshot-delete) and deletes the overlay file. disk.qcow2
+///   8. MergeOverlayAsync — merges the new overlay back into disk.qcow2
+///      (block-commit) and deletes the overlay file. disk.qcow2
 ///      is now the live disk again, self-contained, with all guest writes
 ///      from the cycle window incorporated.
 ///
@@ -66,7 +66,7 @@ namespace DeCloud.NodeAgent.Services;
 ///   Storage cost: during the lazysync window (~30–60 s), two files exist:
 ///   disk.qcow2 (frozen snapshot, read by daemon) and newOverlayPath (new live
 ///   overlay, receiving guest writes). Peak = 2× current disk size. Steady
-///   state = 1× after DeleteSnapshotNodeAsync completes. This is the honest
+///   state = 1× after MergeOverlayAsync completes. This is the honest
 ///   price of correct coherence.
 ///
 /// State persisted per VM: {VmStoragePath}/{vmId}/lazysync.json
@@ -186,7 +186,14 @@ public class LazysyncDaemon : BackgroundService
         foreach (var vm in vms)
         {
             if (ct.IsCancellationRequested) break;
-            try { await SyncVmAsync(vm, blockstoreAddr, ct); }
+            using var round = _vmManager.BeginCopyRound(vm.VmId, ct);
+            if (round == null) continue;
+            try { await SyncVmAsync(vm, blockstoreAddr, round.Token); }
+            catch (Exception) when (round.Token.IsCancellationRequested)
+            {
+                _logger.LogInformation(
+                    "VM {VmId}: copy round ended early, the VM or the agent is being stopped", vm.VmId);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Lazysync failed for VM {VmId} — skipping", vm.VmId);
@@ -216,15 +223,17 @@ public class LazysyncDaemon : BackgroundService
         var newOverlayPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId,
             $"lazysync-overlay-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.qcow2");
 
-        string? driveNode = null;
+        // An agent that was killed in the middle of a round left the VM on its overlay.
+        if (await MergeBackAsync(vm.VmId, diskPath) is { } leftover)
+            _logger.LogWarning("VM {VmId}: merged {Overlay}, left by an interrupted round", vm.VmId, leftover);
+
         string? newOverlayNode = null;
-        var appArmorGranted = false;
         var overlayMerged = false;
 
         try
         {
             // ── Step 1: Coherent snapshot via blockdev-snapshot-sync ──────────────
-            driveNode = await TryGetDriveNodeAsync(vm.VmId, ct);
+            var driveNode = await TryGetDriveNodeAsync(vm.VmId, ct);
             if (driveNode == null)
             {
                 _logger.LogWarning(
@@ -258,11 +267,10 @@ public class LazysyncDaemon : BackgroundService
                     $"chown libvirt-qemu failed for {newOverlayPath}: {chownResult.StandardError}");
 
             await _qmpClient.GrantScratchAppArmorAsync(vm.VmId, newOverlayPath, ct);
-            appArmorGranted = true;
 
             // Freeze → snapshot → thaw. Total freeze duration: one QMP round-trip.
             // After this call, disk.qcow2 is immutable — QEMU will never write to
-            // it again until DeleteSnapshotNodeAsync merges newOverlayPath back.
+            // it again until MergeOverlayAsync merges newOverlayPath back.
             newOverlayNode = await RunUnderGuestFreezeAsync(vm.VmId,
                 () => _qmpClient.CreateSnapshotAsync(vm.VmId, driveNode, newOverlayPath, ct),
                 ct);
@@ -311,26 +319,20 @@ public class LazysyncDaemon : BackgroundService
                 isSeeding, vm.Spec.ReplicationFactor, ct);
 
             // Step 8: Merge overlay back into disk.qcow2, delete overlay file.
-            // blockdev-snapshot-delete commits newOverlayPath's content into
-            // disk.qcow2 (the backing file), making disk.qcow2 the live disk again.
             // After this call: disk.qcow2 is self-contained and writable by QEMU.
-            // Non-fatal: crash-recovery in LibvirtVmManager handles any orphan.
-            if (newOverlayNode != null)
-            {
-                await _qmpClient.DeleteSnapshotNodeAsync(vm.VmId, driveNode, newOverlayNode, newOverlayPath, ct);
-                overlayMerged = true;
-            }
+            await MergeBackAsync(vm.VmId, diskPath);
+            overlayMerged = true;
 
             // Step 9: Persist state
             await SaveStateAsync(vm.VmId, state);
 
             // Step 10: Tell the local block store which blocks this version uses. Only from
             // this can the stores know what to copy and which blocks are outdated.
-            // Fire-and-forget: every version brings the whole list, so the next one makes
-            // up for a lost one, and nothing is deleted in between.
-            _ = NotifyBlockstoreManifestAsync(
+            // Not cut off when the agent stops: without this list the stores take the blocks
+            // that are new in this version for outdated ones.
+            await NotifyBlockstoreManifestAsync(
                 blockstoreAddr, vm.VmId, rootCid, state, confirmedVersion, totalBytes,
-                vm.Spec.ReplicationFactor, ct);
+                vm.Spec.ReplicationFactor, CancellationToken.None);
 
             _logger.LogInformation(
                 "VM {VmId}: lazysync v{Version} — {Changed} changed, {Zeroed} now zero / {Total} chunks, {Bytes} bytes",
@@ -341,35 +343,40 @@ public class LazysyncDaemon : BackgroundService
             // Single-exit invariant: any cycle that took a snapshot must merge
             // the overlay back, or the guest keeps writing to an orphan overlay
             // while disk.qcow2 stays frozen. Covers the "no changed chunks"
-            // early return and every exception path. Kept from pass 1 — a real
-            // pre-existing bug, unrelated to CSAM.
-            // CancellationToken.None: a cancelled cycle must still merge (same
-            // reasoning as the FsThawAsync finally). Best-effort — a failure
-            // here falls to LibvirtVmManager crash-recovery, as before.
-            if (newOverlayNode != null && !overlayMerged)
+            // early return and every exception path.
+            if (!overlayMerged)
             {
                 try
                 {
-                    await _qmpClient.DeleteSnapshotNodeAsync(
-                        vm.VmId, driveNode!, newOverlayNode, newOverlayPath, CancellationToken.None);
+                    var merged = await MergeBackAsync(vm.VmId, diskPath);
+                    if (newOverlayNode == null)
+                    {
+                        // QEMU never got it, or has left it again.
+                        await _qmpClient.RevokeScratchAppArmorAsync(vm.VmId, newOverlayPath, CancellationToken.None);
+                        File.Delete(newOverlayPath);
+                    }
+                    else if (merged == null)
+                        _logger.LogError(
+                            "VM {VmId}: the VM was stopped during the round — what it wrote in that time is " +
+                            "only in {Overlay}", vm.VmId, newOverlayPath);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex,
-                        "VM {VmId}: merge-back in finally failed — orphan overlay left for crash-recovery",
-                        vm.VmId);
+                        "VM {VmId}: merge failed — the VM still writes to {Overlay}, the next round tries again",
+                        vm.VmId, newOverlayPath);
                 }
             }
-
-            // Revoke AppArmor grant for the overlay file regardless of outcome.
-            if (appArmorGranted)
-                await _qmpClient.RevokeScratchAppArmorAsync(vm.VmId, newOverlayPath, ct);
-
-            // Clean up temp files on any failure path.
-            // On success, newOverlayPath is already deleted by DeleteSnapshotNodeAsync;
-            // File.Delete is idempotent (no-op if already gone).
-            if (File.Exists(newOverlayPath)) File.Delete(newOverlayPath);
         }
+    }
+
+    /// <summary>Never cut off when the agent stops: the VM would stay on the overlay.</summary>
+    private async Task<string?> MergeBackAsync(string vmId, string diskPath)
+    {
+        var merged = await _qmpClient.MergeOverlayAsync(vmId, diskPath, CancellationToken.None);
+        if (merged != null) // not before: the VM needs the access while it writes there
+            await _qmpClient.RevokeScratchAppArmorAsync(vmId, merged, CancellationToken.None);
+        return merged;
     }
 
     private async Task NotifyBlockstoreManifestAsync(
@@ -648,7 +655,7 @@ public class LazysyncDaemon : BackgroundService
     ///   had a valid header and a tail of zeros, causing cloud-init's
     ///   init-local to throw ValueError: bad marshal data on the target.
     /// </summary>
-    private async Task<T> RunUnderGuestFreezeAsync<T>(
+    internal async Task<T> RunUnderGuestFreezeAsync<T>(
         string vmId, Func<Task<T>> captureBody, CancellationToken ct)
     {
         // Cheap precheck — skip the whole dance if the agent isn't responding.
@@ -663,14 +670,16 @@ public class LazysyncDaemon : BackgroundService
             return await captureBody();
         }
 
-        var frozen = false;
+        var mayBeFrozen = false;
         try
         {
             try
             {
+                // Also when the answer never comes: the guest may still have frozen, and
+                // nothing but a thaw lets it write again. Thawing is harmless otherwise.
+                mayBeFrozen = true;
                 var count = await _qmpClient.FsFreezeAsync(vmId, ct);
-                frozen = count > 0;
-                if (!frozen)
+                if (count == 0)
                     _logger.LogWarning(
                         "VM {VmId}: fsfreeze returned 0 filesystems — proceeding without freeze",
                         vmId);
@@ -688,7 +697,7 @@ public class LazysyncDaemon : BackgroundService
         }
         finally
         {
-            if (frozen)
+            if (mayBeFrozen)
             {
                 try
                 {
@@ -697,10 +706,8 @@ public class LazysyncDaemon : BackgroundService
                 catch (Exception ex)
                 {
                     // Cannot rethrow from finally without masking the body's exception.
-                    // Guest's libvirt-side freeze timeout will auto-thaw eventually.
                     _logger.LogError(ex,
-                        "VM {VmId}: fsthaw failed after successful freeze — " +
-                        "guest may be paused until libvirt fsfreeze-timeout expires", vmId);
+                        "VM {VmId}: fsthaw failed — the guest may be unable to write", vmId);
                 }
             }
         }

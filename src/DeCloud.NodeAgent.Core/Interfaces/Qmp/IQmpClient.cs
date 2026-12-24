@@ -45,8 +45,8 @@ public interface IQmpClient
     /// new overlay. The original disk file is immutable and can be read by
     /// the lazysync daemon at leisure without any COW race.
     ///
-    /// Returns the QEMU block node name of the new (now live) overlay,
-    /// needed by DeleteSnapshotNodeAsync to detach it after lazysync.
+    /// Returns the QEMU block node name of the new (now live) overlay.
+    /// Call MergeOverlayAsync first: a VM can have only one overlay.
     /// </summary>
     Task<string> CreateSnapshotAsync(
         string vmId,
@@ -55,25 +55,14 @@ public interface IQmpClient
         CancellationToken ct = default);
 
     /// <summary>
-    /// Phase J: Detach and delete the snapshot backing file created by
-    /// CreateSnapshotAsync after lazysync has finished reading it.
+    /// Merge the overlay made by CreateSnapshotAsync, if this VM has one, back into the
+    /// disk at <paramref name="diskPath"/>, and delete the overlay file. Works from what QEMU
+    /// reports, so it also finishes what an agent that was stopped or killed left behind.
     ///
-    /// Issues 'blockdev-snapshot-delete' (or equivalent commit-and-remove
-    /// sequence) to disconnect the backing file relationship, then deletes
-    /// the file at <paramref name="snapshotPath"/> from disk.
-    ///
-    /// <paramref name="driveNode"/> is the disk node the snapshot was taken
-    /// from (the value passed to CreateSnapshotAsync); the overlay is merged
-    /// back into it.
-    ///
-    /// Safe to call even if the snapshot file no longer exists (idempotent).
+    /// Returns the path of the merged overlay, null if there was none. If the merge fails it
+    /// throws and the file stays: the VM may still be writing to it.
     /// </summary>
-    Task DeleteSnapshotNodeAsync(
-        string vmId,
-        string driveNode,
-        string newOverlayNode,
-        string snapshotPath,
-        CancellationToken ct = default);
+    Task<string?> MergeOverlayAsync(string vmId, string diskPath, CancellationToken ct = default);
 
     /// <summary>
     /// Grant this VM's QEMU process rw access to a scratch file by appending

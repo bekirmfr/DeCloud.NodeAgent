@@ -51,6 +51,8 @@ public class LibvirtVmManager : IVmManager
     /// </summary>
     private readonly Dictionary<string, (long cpuTimeNs, DateTime wallTime)> _previousCpuSamples = new();
     private int _nextVncPort;
+    private readonly object _copyRoundLock = new();
+    private CopyRound? _copyRound; // the last one; there is never more than one at a time
     private uint _nextVsockCid = 3; // CID 0=hypervisor, 1=reserved, 2=host, 3+=guests
     private bool _initialized = false;
 
@@ -1394,6 +1396,14 @@ public class LibvirtVmManager : IVmManager
             await _repository.UpdateVmStateAsync(vmId, VmStatus.Stopping);
         }
 
+        // Nothing may be lost by a normal stop. Forcing is pulling the plug: it doesn't wait.
+        if (!force)
+        {
+            CopyRound? round;
+            lock (_copyRoundLock) round = _copyRound;
+            if (round?.VmId == vmId) await round.EndAsync(ct);
+        }
+
         // Stop the domain. Graceful ACPI shutdown by default; force => immediate
         // power-off. (This method previously held RestartVmAsync's body — reset/reboot,
         // or virsh start when "not running" — so a Stop rebooted the VM and left it
@@ -1757,6 +1767,20 @@ public class LibvirtVmManager : IVmManager
     {
         var systemVms = GetSystemVms(VmStatus.Running);
         return systemVms.Where(vm => vm.Spec.Role == vmRole).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Start a copy round of a VM; dispose it when the round is over. Null if the VM isn't
+    /// running (any more): it is marked as stopping before StopVmAsync looks for a round,
+    /// so either that call sees the round, or the round doesn't start.
+    /// </summary>
+    public CopyRound? BeginCopyRound(string vmId, CancellationToken agentStopping)
+    {
+        lock (_copyRoundLock)
+        {
+            if (!_vms.TryGetValue(vmId, out var vm) || vm.Status != VmStatus.Running) return null;
+            return _copyRound = new CopyRound(vmId, agentStopping);
+        }
     }
 
     public IReadOnlyCollection<VmInstance> GetRunningVms()

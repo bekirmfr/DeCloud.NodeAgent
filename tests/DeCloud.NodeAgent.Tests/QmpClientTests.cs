@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -35,28 +36,103 @@ public class QmpClientTests
     }
 
     /// <summary>
-    /// The disk's node name is chosen by libvirt and can differ between hosts.
-    /// The overlay must be merged into the node the snapshot was taken from.
+    /// The disk's node name is chosen by libvirt and can differ between hosts, and the disk
+    /// can sit on a base image. The overlay must be merged into the disk, nothing below it.
     /// </summary>
     [Fact]
-    public async Task DeleteSnapshotNode_MergesIntoTheNodeTheSnapshotCameFrom()
+    public async Task MergeOverlay_MergesIntoTheDiskAndDeletesTheFile()
     {
-        var sent = new List<string>();
-        var executor = new Mock<ICommandExecutor>();
-        executor
-            .Setup(e => e.ExecuteAsync("virsh", It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
-            .Callback<string, string, TimeSpan, CancellationToken>((_, args, _, _) => sent.Add(args))
-            .ReturnsAsync((string _, string args, TimeSpan _, CancellationToken _) => new CommandResult
-            {
-                StandardOutput = args.Contains("query-block-jobs") ? "{\"return\":[]}" : "{\"return\":{}}"
-            });
-        var client = new QmpClient(executor.Object, NullLogger<QmpClient>.Instance);
+        using var vm = new FakeVm();
 
-        await client.DeleteSnapshotNodeAsync(
-            "aac16611-0000-0000-0000-000000000000", "libvirt-7-format", "ls-ov-aac16611",
-            Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        Assert.Equal(vm.OverlayPath, await vm.Client.MergeOverlayAsync(FakeVm.Id, vm.DiskPath));
 
-        var commit = Assert.Single(sent, a => a.Contains("block-commit"));
-        Assert.Contains("\\\"base-node\\\":\\\"libvirt-7-format\\\"", commit);
+        Assert.Contains("\\\"base-node\\\":\\\"libvirt-7-format\\\"", Assert.Single(vm.Sent, a => a.Contains("block-commit")));
+        Assert.Equal("libvirt-7-format", vm.LiveNode);
+        Assert.False(File.Exists(vm.OverlayPath));
+        Assert.Null(await vm.Client.MergeOverlayAsync(FakeVm.Id, vm.DiskPath)); // nothing left to do
+    }
+
+    /// <summary>
+    /// 24 December 2026: an update stopped the agent while the merge waited for its last
+    /// step. Every later round failed on the leftover.
+    /// </summary>
+    [Fact]
+    public async Task MergeOverlay_FinishesAMergeThatAnEarlierAgentStarted()
+    {
+        using var vm = new FakeVm { JobRuns = true };
+        File.Delete(vm.OverlayPath); // that agent had deleted it, QEMU still had it open
+
+        Assert.Equal(vm.OverlayPath, await vm.Client.MergeOverlayAsync(FakeVm.Id, vm.DiskPath));
+
+        Assert.DoesNotContain(vm.Sent, a => a.Contains("block-commit"));
+        Assert.Equal("libvirt-7-format", vm.LiveNode);
+    }
+
+    /// <summary>A failed merge must not cost the VM the file it writes to.</summary>
+    [Fact]
+    public async Task MergeOverlay_KeepsTheFileWhenTheMergeFails()
+    {
+        using var vm = new FakeVm { JobFails = true };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => vm.Client.MergeOverlayAsync(FakeVm.Id, vm.DiskPath));
+
+        Assert.True(File.Exists(vm.OverlayPath));
+        Assert.DoesNotContain(vm.Sent, a => a.Contains("blockdev-del"));
+    }
+
+    /// <summary>Answers like QEMU for a VM whose disk has a base image below and a lazysync overlay on top.</summary>
+    private sealed class FakeVm : IDisposable
+    {
+        public const string Id = "aac16611-0000-0000-0000-000000000000";
+        private const string Overlay = "ls-ov-aac16611";
+        private readonly string _folder = Directory.CreateTempSubdirectory().FullName;
+        private bool _hasOverlay = true;
+
+        public FakeVm()
+        {
+            File.WriteAllText(OverlayPath, "");
+            var executor = new Mock<ICommandExecutor>();
+            executor
+                .Setup(e => e.ExecuteAsync("virsh", It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((string _, string args, TimeSpan _, CancellationToken _) =>
+                {
+                    Sent.Add(args);
+                    return new CommandResult { StandardOutput = $"{{\"return\":{Answer(args)}}}" };
+                });
+            Client = new QmpClient(executor.Object, NullLogger<QmpClient>.Instance);
+        }
+
+        public QmpClient Client { get; }
+        public List<string> Sent { get; } = [];
+        public string DiskPath => Path.Combine(_folder, "disk.qcow2");
+        public string OverlayPath => Path.Combine(_folder, "lazysync-overlay-1798110622.qcow2");
+        public string LiveNode { get; private set; } = Overlay;
+        public bool JobRuns { get; set; }
+        public bool JobFails { get; init; }
+
+        private string Answer(string args)
+        {
+            if (args.Contains("query-named-block-nodes"))
+                return JsonSerializer.Serialize(new[]
+                {
+                    Node("libvirt-7-storage", "file", DiskPath),
+                    Node("libvirt-7-format", "qcow2", DiskPath),
+                    Node("libvirt-8-format", "qcow2", "/var/lib/decloud/images/base.qcow2"),
+                    Node(Overlay, "qcow2", "json:{\"driver\": \"qcow2\", \"file\": {\"driver\": \"file\", \"filename\": \"" + OverlayPath + "\"}}"),
+                }.Where(n => _hasOverlay || !n.ContainsValue(Overlay)));
+            if (args.Contains("query-block-jobs"))
+                return JobRuns ? "[{\"device\":\"ls-commit-aac16611\",\"ready\":true}]" : "[]";
+            if (args.Contains("query-block"))
+                return $"[{{\"qdev\":\"/machine/peripheral/virtio-disk0/virtio-backend\",\"inserted\":{{\"node-name\":\"{LiveNode}\"}}}}]";
+            if (args.Contains("block-commit")) JobRuns = !JobFails;
+            if (args.Contains("job-complete")) (JobRuns, LiveNode) = (false, "libvirt-7-format");
+            if (args.Contains("blockdev-del")) _hasOverlay = false;
+            return "{}";
+        }
+
+        private static Dictionary<string, object> Node(string name, string driver, string file) =>
+            new() { ["node-name"] = name, ["drv"] = driver, ["image"] = new { filename = file } };
+
+        public void Dispose() => Directory.Delete(_folder, recursive: true);
     }
 }
