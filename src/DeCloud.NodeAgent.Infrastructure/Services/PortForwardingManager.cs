@@ -1,7 +1,6 @@
 using System.Net.Http.Headers;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
-using DeCloud.NodeAgent.Core.Interfaces.SystemVm;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using Microsoft.Extensions.Logging;
@@ -49,7 +48,8 @@ public interface IPortForwardingManager
         CancellationToken ct = default);
 
     /// <summary>
-    /// Reconcile iptables rules with database (after restart)
+    /// Reconcile iptables rules with the database: after a restart of this
+    /// program, and when a relay VM reports in, since a new one has no forwards.
     /// </summary>
     Task ReconcileRulesAsync(CancellationToken ct = default);
 
@@ -64,7 +64,6 @@ public class PortForwardingManager : IPortForwardingManager
     private readonly ICommandExecutor _executor;
     private readonly PortMappingRepository _repository;
     private readonly IVmManager _vmManager;
-    private readonly ISystemVmService _systemVmService;
     private readonly IObligationStateService _obligationState;
     private readonly ILogger<PortForwardingManager> _logger;
     private readonly bool _isLinux;
@@ -80,14 +79,12 @@ public class PortForwardingManager : IPortForwardingManager
         ICommandExecutor executor,
         PortMappingRepository repository,
         IVmManager vmManager,
-        ISystemVmService systemVmService,
         IObligationStateService obligationState,
         ILogger<PortForwardingManager> logger)
     {
         _executor = executor;
         _repository = repository;
         _vmManager = vmManager;
-        _systemVmService = systemVmService;
         _obligationState = obligationState;
         _logger = logger;
         _isLinux = Environment.OSVersion.Platform == PlatformID.Unix;
@@ -575,15 +572,16 @@ public class PortForwardingManager : IPortForwardingManager
     {
         // FORWARD: Allow traffic to reach the VM (must be BEFORE DNAT to bypass Libvirt's REJECT rules)
         // Insert at position 1 to ensure it's processed before Docker/Libvirt chains
-        var forwardRule = $"-I FORWARD 1 -p {protocol} -d {vmIp} --dport {vmPort} -j ACCEPT";
+        var forwardRule = $"-p {protocol} -d {vmIp} --dport {vmPort} -j ACCEPT";
 
-        var result = await _executor.ExecuteAsync("iptables", forwardRule, ct);
+        // Reconciling creates rules that may be there already; don't pile them up.
+        await _executor.ExecuteAsync("iptables", $"-D FORWARD {forwardRule}", ct);
+        var result = await _executor.ExecuteAsync("iptables", $"-I FORWARD 1 {forwardRule}", ct);
         if (!result.Success)
         {
             _logger.LogWarning(
-                "Failed to create FORWARD rule (may already exist): {Error}",
+                "Failed to create FORWARD rule: {Error}",
                 result.StandardError);
-            // Don't fail - FORWARD rule might already exist
         }
 
         // PREROUTING DNAT: Rewrite destination
@@ -691,12 +689,20 @@ public class PortForwardingManager : IPortForwardingManager
     {
         try
         {
-            var relayVm = _systemVmService.GetRunningVm("relay");
-            if (relayVm is not null)
-                return relayVm.Spec.IpAddress;
+            var relayVm = _vmManager
+                .GetAllVms(Shared.Enums.VmRole.Relay, Shared.Enums.VmStatus.Running)
+                .FirstOrDefault();
+            if (relayVm is null)
+            {
+                _logger.LogDebug("No relay VM found on this node");
+                return null;
+            }
 
-            _logger.LogDebug("No relay VM found on this node");
-            return null;
+            // The address gets into the VM's record some 15 s after its start.
+            // A small relay VM is up, and reports in, before that.
+            return string.IsNullOrEmpty(relayVm.Spec.IpAddress)
+                ? await _vmManager.GetVmIpAddressAsync(relayVm.VmId, ct)
+                : relayVm.Spec.IpAddress;
         }
         catch (Exception ex)
         {
