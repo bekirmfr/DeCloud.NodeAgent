@@ -186,7 +186,14 @@ public class LazysyncDaemon : BackgroundService
         foreach (var vm in vms)
         {
             if (ct.IsCancellationRequested) break;
-            try { await SyncVmAsync(vm, blockstoreAddr, ct); }
+            using var round = _vmManager.BeginCopyRound(vm.VmId, ct);
+            if (round == null) continue;
+            try { await SyncVmAsync(vm, blockstoreAddr, round.Token); }
+            catch (Exception) when (round.Token.IsCancellationRequested)
+            {
+                _logger.LogInformation(
+                    "VM {VmId}: copy round ended early, the VM or the agent is being stopped", vm.VmId);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Lazysync failed for VM {VmId} — skipping", vm.VmId);
@@ -648,7 +655,7 @@ public class LazysyncDaemon : BackgroundService
     ///   had a valid header and a tail of zeros, causing cloud-init's
     ///   init-local to throw ValueError: bad marshal data on the target.
     /// </summary>
-    private async Task<T> RunUnderGuestFreezeAsync<T>(
+    internal async Task<T> RunUnderGuestFreezeAsync<T>(
         string vmId, Func<Task<T>> captureBody, CancellationToken ct)
     {
         // Cheap precheck — skip the whole dance if the agent isn't responding.
@@ -663,14 +670,16 @@ public class LazysyncDaemon : BackgroundService
             return await captureBody();
         }
 
-        var frozen = false;
+        var mayBeFrozen = false;
         try
         {
             try
             {
+                // Also when the answer never comes: the guest may still have frozen, and
+                // nothing but a thaw lets it write again. Thawing is harmless otherwise.
+                mayBeFrozen = true;
                 var count = await _qmpClient.FsFreezeAsync(vmId, ct);
-                frozen = count > 0;
-                if (!frozen)
+                if (count == 0)
                     _logger.LogWarning(
                         "VM {VmId}: fsfreeze returned 0 filesystems — proceeding without freeze",
                         vmId);
@@ -688,7 +697,7 @@ public class LazysyncDaemon : BackgroundService
         }
         finally
         {
-            if (frozen)
+            if (mayBeFrozen)
             {
                 try
                 {
@@ -697,10 +706,8 @@ public class LazysyncDaemon : BackgroundService
                 catch (Exception ex)
                 {
                     // Cannot rethrow from finally without masking the body's exception.
-                    // Guest's libvirt-side freeze timeout will auto-thaw eventually.
                     _logger.LogError(ex,
-                        "VM {VmId}: fsthaw failed after successful freeze — " +
-                        "guest may be paused until libvirt fsfreeze-timeout expires", vmId);
+                        "VM {VmId}: fsthaw failed — the guest may be unable to write", vmId);
                 }
             }
         }
