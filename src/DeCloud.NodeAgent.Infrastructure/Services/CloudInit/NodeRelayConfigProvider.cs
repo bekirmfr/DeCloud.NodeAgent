@@ -1,6 +1,9 @@
 ﻿using DeCloud.NodeAgent.Core.Interfaces;
-using DeCloud.Shared.Enums;
+using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.Shared.Json;
+using DeCloud.Shared.Models;
 using Microsoft.Extensions.Logging;
+using System.Text.Json;
 
 namespace DeCloud.NodeAgent.Infrastructure.Services.CloudInit;
 
@@ -65,20 +68,20 @@ public sealed class NodeRelayConfigProvider : INodeRelayConfigProvider
 
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly IPortForwardingManager _portForwardingManager;
-    private readonly IVmManager _vmManager;
+    private readonly IObligationStateService _obligationState;
     private readonly HttpClient _httpClient;
     private readonly ILogger<NodeRelayConfigProvider> _logger;
 
     public NodeRelayConfigProvider(
         IOrchestratorClient orchestratorClient,
         IPortForwardingManager portForwardingManager,
-        IVmManager vmManager,
+        IObligationStateService obligationState,
         HttpClient httpClient,
         ILogger<NodeRelayConfigProvider> logger)
     {
         _orchestratorClient = orchestratorClient;
         _portForwardingManager = portForwardingManager;
-        _vmManager = vmManager;
+        _obligationState = obligationState;
         _httpClient = httpClient;
         _logger = logger;
     }
@@ -114,28 +117,32 @@ public sealed class NodeRelayConfigProvider : INodeRelayConfigProvider
 
         // ── Path 2: Public IP node with co-located relay VM ──
         var relayVmIp = await _portForwardingManager.GetRelayVmIpAsync(ct);
-        var relayVm = _vmManager.GetAllVms()
-            .FirstOrDefault(v => v.Spec.Role == VmRole.Relay && v.Status == Shared.Enums.VmStatus.Running);
-
-        if (relayVmIp != null && relayVm != null)
+        if (relayVmIp != null)
         {
             try
             {
                 var statusJson = await _httpClient.GetStringAsync(
                     $"http://{relayVmIp}/api/relay/status", ct);
 
-                using var doc = System.Text.Json.JsonDocument.Parse(statusJson);
+                using var doc = JsonDocument.Parse(statusJson);
                 var relayPubKey = doc.RootElement
                     .GetProperty("wireguard_public_key").GetString() ?? "";
 
-                var relaySubnetLabel = relayVm.Spec.Labels
-                    ?.GetValueOrDefault("relay-subnet") ?? "248";
-                int.TryParse(relaySubnetLabel, out var relaySubnet);
+                // The relay VM reads its own address from the same state.
+                var stateJson = await _obligationState.GetStateJsonAsync("relay", ct);
+                var relayTunnelIp = stateJson is null ? null
+                    : JsonSerializer.Deserialize<RelayObligationState>(stateJson, JsonOptions.Wire)?.TunnelIp;
+                if (string.IsNullOrEmpty(relayTunnelIp))
+                {
+                    _logger.LogWarning(
+                        "NodeRelayConfigProvider [{Role}]: no tunnel address in the relay's stored state", role);
+                    return null;
+                }
 
                 var vmOctet = role == "dht"
                     ? DhtRelayNodeOctet
                     : BlockStoreRelayNodeOctet;
-                var vmTunnelIp = $"10.20.{relaySubnet}.{vmOctet}";
+                var vmTunnelIp = $"{relayTunnelIp[..relayTunnelIp.LastIndexOf('.')]}.{vmOctet}";
 
                 return new NodeRelayConfig(
                     RelayEndpoint: $"{relayVmIp}:51820",
