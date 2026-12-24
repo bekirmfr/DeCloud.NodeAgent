@@ -22,7 +22,7 @@ public class CommandProcessorOptions
 public class CommandProcessorService : BackgroundService
 {
     private readonly IOrchestratorClient _orchestratorClient;
-    private readonly ConcurrentQueue<PendingCommand> _pushedCommands;
+    private readonly CommandQueue _pushedCommands;
     private readonly IVmManager _vmManager;
     private readonly GpuProxyService _gpuProxy;
     private readonly IVmDeploymentPipeline _pipeline;
@@ -61,7 +61,7 @@ public class CommandProcessorService : BackgroundService
 
     public CommandProcessorService(
         IOrchestratorClient orchestratorClient,
-        ConcurrentQueue<PendingCommand> pushedCommands,
+        CommandQueue pushedCommands,
         IVmManager vmManager,
         GpuProxyService gpuProxy,
         IVmDeploymentPipeline pipeline,
@@ -195,8 +195,8 @@ public class CommandProcessorService : BackgroundService
                 _logger.LogError(ex, "Error in command processing cycle");
             }
 
-            // Use current poll interval (with backoff)
-            await Task.Delay(currentPollInterval, stoppingToken);
+            // Until the next poll (with backoff), or until a command arrives
+            await _pushedCommands.WaitAsync(currentPollInterval, stoppingToken);
         }
 
         _logger.LogInformation("Command processor stopping");

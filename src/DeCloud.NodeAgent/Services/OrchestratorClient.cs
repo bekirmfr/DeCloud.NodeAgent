@@ -12,7 +12,6 @@ using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
 using DeCloud.Shared.Models;
 using Microsoft.Extensions.Options;
-using System.Collections.Concurrent;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -54,7 +53,7 @@ public partial class OrchestratorClient : IOrchestratorClient
 
     // Queue for pending commands received from heartbeat responses
     // Shared singleton with CommandProcessorService via DI
-    private readonly ConcurrentQueue<PendingCommand> _pendingCommands;
+    private readonly CommandQueue _pendingCommands;
 
     private static readonly TimeSpan OrchestratorTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan InternetCheckTimeout = TimeSpan.FromSeconds(10);
@@ -84,7 +83,7 @@ public partial class OrchestratorClient : IOrchestratorClient
         ISystemVmService systemVmService,
         IArtifactCacheService artifactCache,
         INodeMetadataService nodeMetadata,
-        ConcurrentQueue<PendingCommand> pendingCommands,
+        CommandQueue pendingCommands,
         DeCloud.NodeAgent.Security.AgentTls agentTls,
         ILogger<OrchestratorClient> logger)
     {
