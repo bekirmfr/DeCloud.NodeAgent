@@ -17,7 +17,6 @@ using DeCloud.NodeAgent.Infrastructure.Services.State;
 using DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
 using DeCloud.NodeAgent.Services;
 using Microsoft.Extensions.Options;
-using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using DeCloud.NodeAgent.Infrastructure.Services.Compliance;
 
@@ -120,7 +119,7 @@ builder.Services.AddHttpClient("ArtifactDownload", client =>
 // =====================================================
 // In-Memory Queues
 // =====================================================
-builder.Services.AddSingleton<ConcurrentQueue<PendingCommand>>();
+builder.Services.AddSingleton<CommandQueue>();
 
 // =====================================================
 // Core Services
