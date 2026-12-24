@@ -1038,7 +1038,8 @@ Action is a pure function of the triple:
 | no     | *         | None    | issue Delete                        |
 | yes    | None      | None    | issue Create (deps satisfied)       |
 | yes    | Healthy   | None    | nothing — converged                 |
-| yes    | Unhealthy | None    | issue Delete (next cycle: Create)   |
+| yes    | Unhealthy, running < 20 min of failed checks | None | wait: a slow or restarting VM recovers by itself |
+| yes    | Unhealthy, otherwise | None | issue Delete (next cycle: Create) |
 
 That is the entire state machine. Every scenario the previous orchestrator-
 side reconciler handled — first deploy, redeploy after crash, identity
@@ -1498,7 +1499,7 @@ else
 
 | Failure                              | Recovery                                                                                                                                              |
 |--------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
-| System VM crashes                    | Node's `VmReadinessMonitor` flips a service to `Failed` → `IsFullyReady` = false → matrix sees `Unhealthy` → Delete + Create from local template + identity. Same peer ID. Mesh rejoins instantly. |
+| System VM crashes                    | Node's `VmReadinessMonitor` flips a service to `Failed` → `IsFullyReady` = false → matrix sees `Unhealthy` → a running VM gets 20 min to recover, then Delete + Create from local template + identity. Same peer ID. Mesh rejoins instantly. |
 | System VM disk corrupted             | Same as above. Identity preserved in node SQLite.                                                                                                      |
 | Orchestrator unreachable             | Node has everything locally: obligations, identity, templates, artifacts (cached). The matrix continues to operate. New deploys, recovery from crashes, mesh health — all function. |
 | Node reboots (power failure)         | Node agent starts → SQLite intact → `SystemVmWatchdogService` restarts stopped system VMs → matrix re-evaluates → any genuinely broken VM is redeployed. Same identity. Orchestrator learns via the next heartbeat. |

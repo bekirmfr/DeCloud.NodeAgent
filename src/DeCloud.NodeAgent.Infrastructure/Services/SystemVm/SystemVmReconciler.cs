@@ -110,6 +110,10 @@ public sealed class SystemVmReconciler : BackgroundService
     // background service, so a plain Dictionary is sufficient.
     private readonly Dictionary<string, string> _lastWaitSignature = new();
 
+    // Since when the running VM of a role has been failing its checks. In memory
+    // only: after an agent restart the VM gets its full recovery time again.
+    private readonly Dictionary<string, (string VmId, DateTime Since)> _failingSince = new();
+
     public SystemVmReconciler(
         IObligationStateService obligationState,
         ISystemVmService systemVmService,
@@ -242,7 +246,8 @@ public sealed class SystemVmReconciler : BackgroundService
             pendingOrNull = null;
         }
 
-        var decision = Decide(intent, reality, pendingOrNull);
+        var failingFor = TrackFailing(role, reality, DateTime.UtcNow);
+        var decision = Decide(intent, reality, pendingOrNull, failingFor);
 
         var pendingDesc = pendingOrNull is null
             ? "none"
@@ -304,6 +309,38 @@ public sealed class SystemVmReconciler : BackgroundService
                 await ActCreateAsync(role, ct);
                 break;
         }
+    }
+
+    /// <summary>
+    /// How long the role's running VM has been failing its checks, or null when it
+    /// is healthy or not running. Starts over when the VM recovers or is replaced.
+    /// </summary>
+    internal TimeSpan? TrackFailing(string role, RealitySnapshot reality, DateTime now)
+    {
+        var known = _failingSince.TryGetValue(role, out var entry) && entry.VmId == reality.VmId;
+
+        if (reality.State != Reality.Unhealthy || reality.VmState != VmStatus.Running)
+        {
+            if (known && reality.State == Reality.Healthy)
+                _logger.LogInformation(
+                    "SystemVmReconciler [{Role}]: VM {VmId} passes its checks after {Minutes:F1} min",
+                    role, reality.VmId, (now - entry.Since).TotalMinutes);
+
+            _failingSince.Remove(role);
+            return null;
+        }
+
+        if (!known)
+        {
+            entry = (reality.VmId!, now);
+            _failingSince[role] = entry;
+            _logger.LogInformation(
+                "SystemVmReconciler [{Role}]: VM {VmId} is running but fails its checks — " +
+                "it has {Minutes:F0} min to pass them before it is replaced",
+                role, reality.VmId, CommandTimeout.TotalMinutes);
+        }
+
+        return now - entry.Since;
     }
 
     // ── Delete action ────────────────────────────────────────────────────
@@ -684,13 +721,17 @@ public sealed class SystemVmReconciler : BackgroundService
     ///   reality=None,      pending=null, depsMet  → IssueCreate
     ///   reality=Unhealthy, pending=Delete    → Wait       (delete in flight)
     ///   reality=Unhealthy, pending=Create    → Wait       (booting — shielded until CommandTimeout)
-    ///   reality=Unhealthy, pending=null      → IssueDelete (delete for redeploy)
+    ///   reality=Unhealthy, pending=null, running, failing ≤ CommandTimeout
+    ///                                        → Wait       (time to recover)
+    ///   reality=Unhealthy, pending=null, otherwise
+    ///                                        → IssueDelete (delete for redeploy)
     /// </code>
     /// </summary>
-    private static MatrixDecision Decide(
+    internal static MatrixDecision Decide(
     Intent intent,
     RealitySnapshot reality,
-    OutstandingCommand? pending)
+    OutstandingCommand? pending,
+    TimeSpan? failingFor)
     {
         // A pending Create shields a booting VM from premature deletion
         // as long as the domain exists in libvirt (reality != None).
@@ -755,6 +796,15 @@ public sealed class SystemVmReconciler : BackgroundService
                     return new(MatrixAction.Wait,
                         $"VM {reality.VmId} booting ({reality.VmState}) — create in flight, " +
                         $"waiting up to {CommandTimeout.TotalMinutes:F0}min for services to start");
+
+                // A failed check does not tell a dead VM from one that is waiting
+                // for a slow host disk or restarting after its watchdog fired.
+                // Those come back by themselves, and a replacement would have to
+                // start on the same slow disk. So a running VM gets as long to
+                // come back as a new one gets to start.
+                if (failingFor <= CommandTimeout)
+                    return new(MatrixAction.Wait,
+                        $"VM {reality.VmId} running but failing its checks — time to recover");
 
                 return new(MatrixAction.IssueDelete,
                     $"VM {reality.VmId} unhealthy ({reality.VmState}) — deleting for redeploy");
