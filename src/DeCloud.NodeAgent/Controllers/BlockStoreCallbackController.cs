@@ -1,6 +1,8 @@
 using DeCloud.NodeAgent.Core.Interfaces;
+using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
+using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.Shared.Enums;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Cryptography;
@@ -25,15 +27,18 @@ public class BlockStoreCallbackController : ControllerBase
 {
     private readonly IVmManager _vmManager;
     private readonly VmRepository _repository;
+    private readonly IObligationStateService _obligationState;
     private readonly ILogger<BlockStoreCallbackController> _logger;
 
     public BlockStoreCallbackController(
         IVmManager vmManager,
         VmRepository repository,
+        IObligationStateService obligationState,
         ILogger<BlockStoreCallbackController> logger)
     {
         _vmManager = vmManager;
         _repository = repository;
+        _obligationState = obligationState;
         _logger = logger;
     }
 
@@ -196,6 +201,8 @@ public class BlockStoreCallbackController : ControllerBase
                 payload, System.Text.Encoding.UTF8, "application/json");
 
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            http.DefaultRequestHeaders.Authorization =
+                await _obligationState.GetBlockStoreKeyAsync(HttpContext.RequestAborted);
             var response = await http.PostAsync(
                 $"{blockstoreUrl}/confirmed/{Uri.EscapeDataString(notification.VmId)}",
                 content,

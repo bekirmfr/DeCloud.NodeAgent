@@ -1,6 +1,7 @@
 using System.Net;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
+using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -121,7 +122,7 @@ public class LazysyncDaemonTests
 
     private static LazysyncDaemon Daemon(IOrchestratorClient orchestrator, HttpClient blockStore) => new(
         null!, Mock.Of<ICommandExecutor>(), orchestrator,
-        Options.Create(new LibvirtVmManagerOptions()), Mock.Of<IQmpClient>(), blockStore,
+        Options.Create(new LibvirtVmManagerOptions()), Mock.Of<IQmpClient>(), Mock.Of<IObligationStateService>(), blockStore,
         NullLogger<LazysyncDaemon>.Instance);
 
     private class FullStore : HttpMessageHandler

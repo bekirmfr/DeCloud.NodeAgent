@@ -1,7 +1,9 @@
 ﻿using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
+using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
+using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
 using Microsoft.Extensions.Hosting;
@@ -106,6 +108,7 @@ public class LazysyncDaemon : BackgroundService
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly LibvirtVmManagerOptions _vmOptions;
     private readonly IQmpClient _qmpClient;
+    private readonly IObligationStateService _obligationState;
     private readonly HttpClient _blockstoreClient;
     private readonly ILogger<LazysyncDaemon> _logger;
 
@@ -115,6 +118,7 @@ public class LazysyncDaemon : BackgroundService
         IOrchestratorClient orchestratorClient,
         IOptions<LibvirtVmManagerOptions> vmOptions,
         IQmpClient qmpClient,
+        IObligationStateService obligationState,
         HttpClient blockstoreClient,
         ILogger<LazysyncDaemon> logger)
     {
@@ -123,6 +127,7 @@ public class LazysyncDaemon : BackgroundService
         _orchestratorClient = orchestratorClient;
         _vmOptions = vmOptions.Value;
         _qmpClient = qmpClient;
+        _obligationState = obligationState;
         _blockstoreClient = blockstoreClient;
         _logger = logger;
     }
@@ -161,6 +166,7 @@ public class LazysyncDaemon : BackgroundService
             _logger.LogDebug("LazysyncDaemon: no local BlockStore VM — skipping cycle");
             return;
         }
+        _blockstoreClient.DefaultRequestHeaders.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
 
         var vms = _vmManager.GetRunningVms()
             .Where(v => // Replication-only enrolment: a VM with nothing to

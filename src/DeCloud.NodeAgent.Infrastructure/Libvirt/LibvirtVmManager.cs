@@ -5,6 +5,7 @@ using DeCloud.Shared.Json;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
+using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
@@ -29,6 +30,7 @@ public class LibvirtVmManagerOptions
 public class LibvirtVmManager : IVmManager
 {
     private readonly INodeStateService _nodeState;
+    private readonly IObligationStateService _obligationState;
     private readonly ICommandExecutor _executor;
     private readonly IImageManager _imageManager;
     private readonly ICloudInitCleaner _cloudInitCleaner;
@@ -56,6 +58,9 @@ public class LibvirtVmManager : IVmManager
     private uint _nextVsockCid = 3; // CID 0=hypervisor, 1=reserved, 2=host, 3+=guests
     private bool _initialized = false;
 
+    /// <summary>The host on libvirt's "default" network, which also hands out the VMs' addresses.</summary>
+    private const string BridgeHostAddress = "192.168.122.1";
+
     public LibvirtVmManager(
         ICommandExecutor executor,
         IImageManager imageManager,
@@ -64,6 +69,7 @@ public class LibvirtVmManager : IVmManager
         VmRepository repository,
         IUserWireGuardManager userWireGuardManager,
         INodeStateService nodeState,
+        IObligationStateService obligationState,
         GpuProxyService gpuProxy,
         ILogger<LibvirtVmManager> logger)
     {
@@ -71,6 +77,7 @@ public class LibvirtVmManager : IVmManager
         _imageManager = imageManager;
         _cloudInitCleaner = cloudInitCleaner;
         _nodeState = nodeState;
+        _obligationState = obligationState;
         _userWireGuardManager = userWireGuardManager;
         _gpuProxy = gpuProxy;
         _logger = logger;
@@ -1187,6 +1194,7 @@ public class LibvirtVmManager : IVmManager
                 // ── Step 2 + 3: Fetch each block and write at correct offset ──
                 // Blocks sorted by offset so writes are sequential (better I/O).
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
+                http.DefaultRequestHeaders.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
 
                 var blockstoreVm = _vms.Values
                     .FirstOrDefault(v => v.Spec.Role == VmRole.BlockStore &&
@@ -3235,6 +3243,22 @@ public class LibvirtVmManager : IVmManager
         };
 
         // ========================================
+        // ADDRESS FILTER — customer VMs only
+        // ========================================
+        // All VMs of a node share one bridge. A customer VM that takes the address of the
+        // host or of a system VM could catch what is meant for it, such as the key of the
+        // block store. libvirt's own filter lets a VM use only its own MAC address and the
+        // IP address it got from the host by DHCP.
+        // System VMs are ours, and the relay forwards packets with other addresses.
+        var addressFilterXml = spec.Category == VmCategory.System
+            ? ""
+            : $@"
+                  <filterref filter='clean-traffic'>
+                    <parameter name='CTRL_IP_LEARNING' value='dhcp'/>
+                    <parameter name='DHCPSERVER' value='{BridgeHostAddress}'/>
+                  </filterref>";
+
+        // ========================================
         // GPU PASSTHROUGH (VFIO)
         // ========================================
         var gpuPassthroughXml = string.Empty;
@@ -3358,7 +3382,7 @@ public class LibvirtVmManager : IVmManager
                 </disk>{dataDisk}{cloudInitDisk}
                 <interface type='network'>
                   <source network='default'/>
-                  <model type='virtio'/>{bandwidthXml}
+                  <model type='virtio'/>{addressFilterXml}{bandwidthXml}
                 </interface>
                 <serial type='pty'>
                   <log file='{consoleLogPath}' append='on'/>
@@ -3460,6 +3484,7 @@ public class LibvirtVmManager : IVmManager
             var url = $"http://{blockstoreVm.Spec.IpAddress}:5090/owners/{vmId}";
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             using var request = new HttpRequestMessage(HttpMethod.Delete, url);
+            request.Headers.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
             var response = await http.SendAsync(request, ct);
 
             if (response.IsSuccessStatusCode)
