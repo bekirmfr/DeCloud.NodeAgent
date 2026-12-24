@@ -222,6 +222,19 @@ add_rules() {
 }
 
 # =====================================================
+# Function: Clear Connection Tracking for WireGuard
+# The kernel picks the DNAT target once per flow and keeps it for as long
+# as packets arrive. WireGuard peers send keepalives from a fixed port, so
+# without this they keep reaching the previous relay VM's address for good.
+# Healthy peers are unaffected: their next packet starts a new flow.
+# Must run after the rules for the current VM are in place.
+# =====================================================
+clear_wireguard_tracking() {
+    log "Clearing connection tracking for UDP/51820"
+    conntrack -D -p udp --dport 51820 >/dev/null 2>&1 || true
+}
+
+# =====================================================
 # Function: Remove NAT Rules for Specific VM
 # =====================================================
 remove_rules() {
@@ -438,6 +451,7 @@ case "${1:-}" in
         # This gives zero-downtime updates when relay VM gets a new IP.
         add_rules "$2" "${3:-eth0}"
         clean_stale_rules "$2"
+        clear_wireguard_tracking
         save_rules
         show_rules
         ;;
