@@ -29,9 +29,10 @@ namespace DeCloud.NodeAgent.Services;
 ///      The freeze wraps the snapshot creation only (one QMP round-trip,
 ///      sub-second). No data movement occurs during the freeze — the
 ///      snapshot is instantaneous.
-///   2. Scan disk.qcow2 (the frozen snapshot) in 1 MB chunks. Skip all-zero
-///      chunks (sparse free space). Every byte is at the same filesystem
-///      transaction boundary — no COW race, no temporal incoherence.
+///   2. Scan disk.qcow2 (the frozen snapshot) in 1 MB chunks, read in place
+///      (FrozenDisk). Skip all-zero chunks (sparse free space). Every byte is at
+///      the same filesystem transaction boundary — no COW race, no temporal
+///      incoherence.
 ///   3. Compute CIDv1 (raw codec, sha2-256 multihash, base32lower) for
 ///      each non-zero chunk.
 ///   4. Compare against stored manifest: push only genuinely changed chunks
@@ -76,7 +77,9 @@ public class LazysyncDaemon : BackgroundService
     private static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(5);
     private const int BlockSizeBytes = 1024 * 1024; // 1 MB
     private const int BlockSizeKb = 1024;
-    private const long SparseScanThreshold = 65536; // -S value for qemu-img convert
+
+    // One is enough: VMs are synced one after another.
+    private const string FrozenDiskSocket = "/run/decloud/lazysync-disk.sock";
 
     // No per-cycle block cap is applied during seeding.
     //
@@ -212,8 +215,6 @@ public class LazysyncDaemon : BackgroundService
         // disk.qcow2 (the original) becomes the frozen coherent snapshot we read.
         var newOverlayPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId,
             $"lazysync-overlay-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.qcow2");
-        var tmpRawPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId,
-            $"lazysync-raw-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.raw");
 
         string? driveNode = null;
         string? newOverlayNode = null;
@@ -270,36 +271,29 @@ public class LazysyncDaemon : BackgroundService
                 "VM {VmId}: snapshot taken — disk.qcow2 frozen, writes redirected to overlay node={Node}",
                 vm.VmId, newOverlayNode);
 
-            // ── Step 1.5: Convert frozen disk.qcow2 to flat raw for scanning ──────
-            // disk.qcow2 is now open by QEMU as a backing file (read-only, no writes).
-            // --force-share is safe: qemu-img reads through the qcow2 L2 tables and
-            // backing chain; QEMU does not modify disk.qcow2 while it is the backing
-            // file. This is the correct use of --force-share — the file is immutable.
-            // -S 65536: skip zero regions (unallocated sparse space).
-            var convertResult = await _executor.ExecuteAsync(
-                "qemu-img",
-                $"convert --force-share -f qcow2 -O raw -S 65536 \"{diskPath}\" \"{tmpRawPath}\"",
-                TimeSpan.FromMinutes(30), ct);
-            if (!convertResult.Success)
-                throw new InvalidOperationException(
-                    $"qemu-img convert failed for VM {vm.VmId}: {convertResult.StandardError}");
-
-            // ── Step 2-4: Scan raw, compute CIDs, diff against manifest ────────────
-            var (changedChunks, totalBytes) = await ScanChunksAsync(tmpRawPath, state, ct);
-
-            if (changedChunks.Count == 0)
-            {
-                _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
-                return;
-            }
-
-            // All changed blocks are pushed in a single cycle — no cap applied.
-            // The receiver's worker pool handles the burst safely. See class-level
-            // comment on SeedingMaxBlocksPerCycle for full rationale.
+            List<(long Offset, string Cid)> changedChunks;
+            long totalBytes;
             var isSeeding = state.Version == 0;
 
-            // Step 5: Push new blocks to BlockStore
-            await PushBlocksAsync(vm.VmId, tmpRawPath, changedChunks, blockstoreAddr, state.Version + 1, ct);
+            // disk.qcow2 does not change until the merge, so it is read where it is.
+            using (var disk = await FrozenDisk.OpenAsync(diskPath, FrozenDiskSocket, ct))
+            {
+                // ── Step 2-4: Scan, compute CIDs, diff against manifest ────────────
+                (changedChunks, totalBytes) = await ScanChunksAsync(disk, state, ct);
+
+                if (changedChunks.Count == 0)
+                {
+                    _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
+                    return;
+                }
+
+                // Step 5: Push new blocks to BlockStore
+                // All changed blocks are pushed in a single cycle — no cap applied.
+                // The receiver's worker pool handles the burst safely. See class-level
+                // comment on SeedingMaxBlocksPerCycle for full rationale.
+                await PushBlocksAsync(vm.VmId, disk, changedChunks, blockstoreAddr, state.Version + 1, ct);
+            }
+
             // Step 6: Update state
             foreach (var (offset, cid) in changedChunks)
                 state.Chunks[offset] = cid;
@@ -372,7 +366,6 @@ public class LazysyncDaemon : BackgroundService
             // On success, newOverlayPath is already deleted by DeleteSnapshotNodeAsync;
             // File.Delete is idempotent (no-op if already gone).
             if (File.Exists(newOverlayPath)) File.Delete(newOverlayPath);
-            if (File.Exists(tmpRawPath)) File.Delete(tmpRawPath);
         }
     }
 
@@ -455,23 +448,17 @@ public class LazysyncDaemon : BackgroundService
     // ═══════════════════════════════════════════════════════════════════════
 
     private async Task<(List<(long Offset, string Cid)> Changed, long TotalBytes)>
-        ScanChunksAsync(string rawPath, LazysyncState state, CancellationToken ct)
+        ScanChunksAsync(FrozenDisk disk, LazysyncState state, CancellationToken ct)
     {
         var changed = new List<(long Offset, string Cid)>();
         long totalBytes = 0;
         var buf = new byte[BlockSizeBytes];
 
-        await using var fs = new FileStream(
-            rawPath, FileMode.Open, FileAccess.Read, FileShare.None,
-            bufferSize: 1024 * 1024, useAsync: true);
-
         long offset = 0;
-        while (true)
+        while (offset < disk.Length)
         {
-            ct.ThrowIfCancellationRequested();
-
-            var read = await fs.ReadAsync(buf, 0, BlockSizeBytes, ct);
-            if (read == 0) break;
+            var read = (int)Math.Min(BlockSizeBytes, disk.Length - offset);
+            await disk.ReadAsync(offset, buf.AsMemory(0, read), ct);
 
             // Skip all-zero chunks — unallocated / sparse free space.
             // Base image clusters that the guest hasn't read or written through
@@ -497,12 +484,8 @@ public class LazysyncDaemon : BackgroundService
         return (changed, totalBytes);
     }
 
-    private static bool IsAllZero(byte[] buf, int count)
-    {
-        for (var i = 0; i < count; i++)
-            if (buf[i] != 0) return false;
-        return true;
-    }
+    private static bool IsAllZero(byte[] buf, int count) =>
+        !buf.AsSpan(0, count).ContainsAnyExcept((byte)0);
 
     // ═══════════════════════════════════════════════════════════════════════
     // CIDv1 computation (raw codec, sha2-256, base32lower multibase)
@@ -559,7 +542,7 @@ public class LazysyncDaemon : BackgroundService
 
     internal async Task PushBlocksAsync(
         string vmId, 
-        string rawPath,
+        FrozenDisk disk,
         List<(long Offset, string Cid)> changedChunks,
         string blockstoreAddr, 
         int manifestVersion, 
@@ -567,17 +550,10 @@ public class LazysyncDaemon : BackgroundService
     {
         var buf = new byte[BlockSizeBytes];
 
-        await using var fs = new FileStream(
-            rawPath, FileMode.Open, FileAccess.Read, FileShare.None,
-            bufferSize: 1024 * 1024, useAsync: true);
-
         foreach (var (offset, cid) in changedChunks)
         {
-            ct.ThrowIfCancellationRequested();
-
-            fs.Seek(offset, SeekOrigin.Begin);
-            var read = await fs.ReadAsync(buf, 0, BlockSizeBytes, ct);
-            if (read == 0) continue;
+            var read = (int)Math.Min(BlockSizeBytes, disk.Length - offset);
+            await disk.ReadAsync(offset, buf.AsMemory(0, read), ct);
 
             var content = new ByteArrayContent(buf, 0, read);
             content.Headers.ContentType =

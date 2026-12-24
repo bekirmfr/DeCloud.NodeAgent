@@ -55,10 +55,12 @@ public class LazysyncDaemonTests
     [Fact]
     public async Task RefusedBlock_EndsTheCycle()
     {
-        var disk = Path.GetTempFileName();
+        var folder = Directory.CreateTempSubdirectory("lazysync-").FullName;
         try
         {
-            await File.WriteAllBytesAsync(disk, new byte[10]);
+            var path = Path.Combine(folder, "disk.qcow2");
+            FrozenDiskTests.Run("qemu-img", "create", "-f", "qcow2", path, "1M");
+            using var disk = await FrozenDisk.OpenAsync(path, Path.Combine(folder, "disk.sock"), default);
             var daemon = Daemon(Mock.Of<IOrchestratorClient>(), new HttpClient(new FullStore()));
 
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => daemon.PushBlocksAsync(
@@ -66,7 +68,7 @@ public class LazysyncDaemonTests
 
             Assert.Contains("507", error.Message);
         }
-        finally { File.Delete(disk); }
+        finally { Directory.Delete(folder, recursive: true); }
     }
 
     /// <param name="orchestratorHolds">Null: the call fails.</param>

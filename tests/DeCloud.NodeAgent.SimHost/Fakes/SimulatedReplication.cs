@@ -233,13 +233,21 @@ public sealed class SimulatedReplication : BackgroundService
             while (!ct.IsCancellationRequested)
             {
                 var context = await listener.GetContextAsync();
-                if (answer(context.Request) is { } body)
+                try
                 {
-                    context.Response.ContentType = "application/json";
-                    await context.Response.OutputStream.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(body), ct);
+                    if (answer(context.Request) is { } body)
+                    {
+                        context.Response.ContentType = "application/json";
+                        await context.Response.OutputStream.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(body), ct);
+                    }
+                    else context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+                    context.Response.Close();
                 }
-                else context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
-                context.Response.Close();
+                catch (Exception ex) when (ex is HttpListenerException or IOException)
+                {
+                    // This caller hung up, e.g. while the node was frozen. The next one may not.
+                    context.Response.Abort();
+                }
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
