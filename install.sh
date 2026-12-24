@@ -926,6 +926,46 @@ install_libvirt() {
 }
 
 # ============================================================
+# Address filter for customer VMs
+# ============================================================
+# libvirt keeps a VM from using another machine's address with ebtables rules.
+# Ubuntu's default ebtables needs a kernel feature (CONFIG_NF_TABLES_BRIDGE) that
+# WSL2's kernel lacks; the legacy ebtables works there.
+bridge_rules_work() {
+    local chain="decloud-probe" ok=1
+    ebtables -t nat -N "$chain" &>/dev/null || return 1
+    ebtables -t nat -A "$chain" -p ARP --arp-ip-src 192.0.2.1 -j DROP &>/dev/null \
+        && ebtables -t nat -A "$chain" -p IPv4 --ip-src 192.0.2.1 -j DROP &>/dev/null \
+        && ok=0
+    ebtables -t nat -F "$chain" &>/dev/null
+    ebtables -t nat -X "$chain" &>/dev/null
+    return $ok
+}
+
+ensure_address_filter() {
+    [ "$SKIP_LIBVIRT" = true ] && return 0
+
+    if bridge_rules_work; then
+        log_success "Address filter for customer VMs available"
+        return 0
+    fi
+
+    log_info "Setting up the address filter for customer VMs..."
+    apt-get install -y ebtables >> "$LOG_DIR/install.log" 2>&1 || true
+    if ! bridge_rules_work && command -v ebtables-legacy &>/dev/null; then
+        update-alternatives --set ebtables "$(command -v ebtables-legacy)" >> "$LOG_DIR/install.log" 2>&1 || true
+    fi
+
+    if bridge_rules_work; then
+        log_success "Address filter for customer VMs available ($(ebtables --version 2>/dev/null))"
+    else
+        log_error "This kernel cannot filter the addresses of VMs (ebtables)."
+        log_error "Customer VMs will not start on this machine; everything else works."
+    fi
+    return 0
+}
+
+# ============================================================
 # ARM64 QEMU/KVM Installation
 # ============================================================
 install_arm_virtualization() {
@@ -2938,6 +2978,7 @@ SETTINGSEOF
     install_base_dependencies
     install_dotnet
     install_libvirt
+    ensure_address_filter
 
     # GPU: detect mode, container runtime, and CUDA toolkit
     detect_gpu_mode
