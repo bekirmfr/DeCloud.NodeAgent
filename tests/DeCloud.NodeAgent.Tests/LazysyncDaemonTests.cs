@@ -71,6 +71,32 @@ public class LazysyncDaemonTests
         finally { Directory.Delete(folder, recursive: true); }
     }
 
+    /// <summary>
+    /// A rebuilt disk is zeros wherever the list names no block. A block that is overwritten
+    /// with zeros must leave the list, or the rebuild would bring its old content back.
+    /// </summary>
+    [Fact]
+    public async Task BlockThatBecameZeros_LeavesTheList()
+    {
+        var folder = Directory.CreateTempSubdirectory("lazysync-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "disk.qcow2");
+            FrozenDiskTests.Run("qemu-img", "create", "-f", "qcow2", path, "4M");
+            FrozenDiskTests.Run("qemu-io", "-c", "write -P 5 0 1M", path);
+            using var disk = await FrozenDisk.OpenAsync(path, Path.Combine(folder, "disk.sock"), default);
+            // At the last sync the first three blocks had content, the fourth never did.
+            var state = new LazysyncState { Chunks = new() { [0] = "old", [1 << 20] = "old", [2 << 20] = "old" } };
+
+            var (changed, zeroed, totalBytes) = await LazysyncDaemon.ScanChunksAsync(disk, state, default);
+
+            Assert.Equal(0, Assert.Single(changed).Offset);
+            Assert.Equal(new long[] { 1 << 20, 2 << 20 }, zeroed);
+            Assert.Equal(1 << 20, totalBytes);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     /// <param name="orchestratorHolds">Null: the call fails.</param>
     private async Task<LazysyncState> ReportAsync(LazysyncState state, int? orchestratorHolds)
     {
