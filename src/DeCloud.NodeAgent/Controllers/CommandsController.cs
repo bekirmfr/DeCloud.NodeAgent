@@ -1,7 +1,7 @@
 ﻿using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.Shared.Enums;
 using Microsoft.AspNetCore.Mvc;
-using System.Collections.Concurrent;
+using DeCloud.NodeAgent.Services;
 using DeCloud.NodeAgent.Security;
 
 namespace DeCloud.NodeAgent.Controllers;
@@ -15,11 +15,11 @@ namespace DeCloud.NodeAgent.Controllers;
 [Route("api/[controller]")]
 public class CommandsController : ControllerBase
 {
-    private readonly ConcurrentQueue<PendingCommand> _pushedCommands;
+    private readonly CommandQueue _pushedCommands;
     private readonly ILogger<CommandsController> _logger;
 
     public CommandsController(
-        ConcurrentQueue<PendingCommand> pushedCommands,
+        CommandQueue pushedCommands,
         ILogger<CommandsController> logger)
     {
         _pushedCommands = pushedCommands;
