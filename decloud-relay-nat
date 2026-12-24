@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # DeCloud Relay NAT Manager
-# Version: 1.1.0
+# Version: 1.2.0
 # 
 # Manages iptables NAT and FORWARD rules for DeCloud relay VMs
 # Ensures proper traffic forwarding from CGNAT nodes to relay VMs
@@ -129,6 +129,20 @@ clean_stale_rules() {
 }
 
 # =====================================================
+# Function: Close the Relay API to the Internet
+# Versions before 1.2.0 also forwarded TCP/8080 to the relay VM. The rules
+# outlive an update of this script, so they are removed here.
+# =====================================================
+close_relay_api() {
+    local vm_ip="$1"
+
+    iptables -t nat -D PREROUTING -p tcp --dport 8080 -j DNAT --to-destination "$vm_ip:8080" 2>/dev/null && \
+        log "  ✓ PREROUTING: removed TCP *:8080 → $vm_ip:8080"
+    iptables -t nat -D POSTROUTING -o virbr0 -p tcp -d "$vm_ip" --dport 8080 -j MASQUERADE 2>/dev/null || true
+    iptables -D FORWARD -p tcp -d "$vm_ip" --dport 8080 -j ACCEPT 2>/dev/null || true
+}
+
+# =====================================================
 # Function: Add NAT Rules for Relay VM
 # =====================================================
 add_rules() {
@@ -156,20 +170,13 @@ add_rules() {
     # WireGuard itself authenticates peers cryptographically.
     # =====================================================
     
-    # 1a: UDP/51820 — WireGuard tunnel traffic
+    # UDP/51820 — WireGuard tunnel traffic. Nothing else: the relay API (8080) is
+    # for this host, which reaches the VM directly, and for peers in the tunnel.
     if ! iptables -t nat -C PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null; then
         iptables -t nat -A PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820"
         log "  ✓ PREROUTING: UDP *:51820 → $vm_ip:51820"
     else
         log "  • PREROUTING UDP/51820 rule already exists"
-    fi
-    
-    # 1b: TCP/8080 — Relay API (used by DHT VMs for WG mesh enrollment)
-    if ! iptables -t nat -C PREROUTING -p tcp --dport 8080 -j DNAT --to-destination "$vm_ip:8080" 2>/dev/null; then
-        iptables -t nat -A PREROUTING -p tcp --dport 8080 -j DNAT --to-destination "$vm_ip:8080"
-        log "  ✓ PREROUTING: TCP *:8080 → $vm_ip:8080"
-    else
-        log "  • PREROUTING TCP/8080 rule already exists"
     fi
     
     # =====================================================
@@ -182,13 +189,6 @@ add_rules() {
         log "  • POSTROUTING UDP/51820 rule already exists"
     fi
     
-    if ! iptables -t nat -C POSTROUTING -o virbr0 -p tcp -d "$vm_ip" --dport 8080 -j MASQUERADE 2>/dev/null; then
-        iptables -t nat -A POSTROUTING -o virbr0 -p tcp -d "$vm_ip" --dport 8080 -j MASQUERADE
-        log "  ✓ POSTROUTING: MASQUERADE TCP $vm_ip:8080"
-    else
-        log "  • POSTROUTING TCP/8080 rule already exists"
-    fi
-    
     # =====================================================
     # STEP 3: FORWARD - Accept packets (at position 1)
     # =====================================================
@@ -196,11 +196,6 @@ add_rules() {
     iptables -D FORWARD -p udp -d "$vm_ip" --dport 51820 -j ACCEPT 2>/dev/null || true
     iptables -I FORWARD 1 -p udp -d "$vm_ip" --dport 51820 -j ACCEPT
     log "  ✓ FORWARD: ACCEPT UDP $vm_ip:51820 (position 1)"
-    
-    # TCP/8080
-    iptables -D FORWARD -p tcp -d "$vm_ip" --dport 8080 -j ACCEPT 2>/dev/null || true
-    iptables -I FORWARD 1 -p tcp -d "$vm_ip" --dport 8080 -j ACCEPT
-    log "  ✓ FORWARD: ACCEPT TCP $vm_ip:8080 (position 1)"
     
     # =====================================================
     # STEP 4: Enable IP forwarding
@@ -218,7 +213,7 @@ add_rules() {
         log "  • IP forwarding already enabled"
     fi
     
-    log "✓ NAT configured successfully for $vm_ip (UDP/51820 + TCP/8080)"
+    log "✓ NAT configured successfully for $vm_ip (UDP/51820)"
 }
 
 # =====================================================
@@ -252,25 +247,18 @@ remove_rules() {
         iptables -t nat -D PREROUTING -i eth0 -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null || \
         log "  • PREROUTING UDP/51820 rule not found"
     
-    # Remove TCP/8080 PREROUTING
-    iptables -t nat -D PREROUTING -p tcp --dport 8080 -j DNAT --to-destination "$vm_ip:8080" 2>/dev/null || \
-        log "  • PREROUTING TCP/8080 rule not found"
-    
     # Remove POSTROUTING
     iptables -t nat -D POSTROUTING -o virbr0 -p udp -d "$vm_ip" --dport 51820 -j MASQUERADE 2>/dev/null || \
         log "  • POSTROUTING UDP/51820 rule not found"
-    iptables -t nat -D POSTROUTING -o virbr0 -p tcp -d "$vm_ip" --dport 8080 -j MASQUERADE 2>/dev/null || \
-        log "  • POSTROUTING TCP/8080 rule not found"
     
     # Remove FORWARD
     iptables -D FORWARD -p udp -d "$vm_ip" --dport 51820 -j ACCEPT 2>/dev/null || \
         log "  • FORWARD UDP/51820 rule not found"
-    iptables -D FORWARD -p tcp -d "$vm_ip" --dport 8080 -j ACCEPT 2>/dev/null || \
-        log "  • FORWARD TCP/8080 rule not found"
+    
+    close_relay_api "$vm_ip"
     
     # Clear connection tracking
     conntrack -D -p udp --dport 51820 2>/dev/null || true
-    conntrack -D -p tcp --dport 8080 2>/dev/null || true
     
     log "✓ NAT rules removed for $vm_ip"
 }
@@ -309,6 +297,10 @@ check_nat_for_vm() {
     # Check FORWARD (ACCEPT rule)
     local forward=$(iptables -L FORWARD -n | grep "ACCEPT.*$VM_IP.*dpt:51820")
     
+    # A rule of an older version that leaves the relay API open to the internet.
+    # Reported as incomplete, so that the node agent runs 'add', which closes it.
+    local open_api=$(iptables -t nat -L PREROUTING -n | grep "DNAT.*$VM_IP:8080")
+    
     # Output to stdout for C# parser (CRITICAL!)
     # Format must match C# parsing logic in HasRulesForVmAsync
     echo "=== NAT Rules Check for $VM_IP ==="
@@ -334,8 +326,12 @@ check_nat_for_vm() {
         echo "FORWARD: ACCEPT UDP/$VM_IP:51820 - MISSING"
     fi
     
+    if [ -n "$open_api" ]; then
+        echo "PREROUTING: DNAT to $VM_IP:8080 - SHOULD NOT EXIST"
+    fi
+    
     # Summary result
-    if [ -n "$prerouting" ] && [ -n "$postrouting" ] && [ -n "$forward" ]; then
+    if [ -n "$prerouting" ] && [ -n "$postrouting" ] && [ -n "$forward" ] && [ -z "$open_api" ]; then
         echo "STATUS: COMPLETE - All NAT rules present for $VM_IP"
         log "✓ NAT rules complete for $VM_IP"
         exit 0
@@ -345,6 +341,7 @@ check_nat_for_vm() {
         [ -z "$prerouting" ] && log "  Missing: PREROUTING rule"
         [ -z "$postrouting" ] && log "  Missing: POSTROUTING rule"
         [ -z "$forward" ] && log "  Missing: FORWARD rule"
+        [ -n "$open_api" ] && log "  Too many: TCP/8080 is open to the internet"
         exit 1
     fi
 }
@@ -451,6 +448,7 @@ case "${1:-}" in
         # This gives zero-downtime updates when relay VM gets a new IP.
         add_rules "$2" "${3:-eth0}"
         clean_stale_rules "$2"
+        close_relay_api "$2"
         clear_wireguard_tracking
         save_rules
         show_rules
@@ -495,7 +493,7 @@ case "${1:-}" in
         ;;
     
     *)
-        echo "DeCloud Relay NAT Manager v1.1.0"
+        echo "DeCloud Relay NAT Manager v1.2.0"
         echo ""
         echo "Usage: $0 <command> [arguments]"
         echo ""

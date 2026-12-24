@@ -1,4 +1,5 @@
 ﻿using DeCloud.NodeAgent.Core.Interfaces;
+using DeCloud.NodeAgent.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Cryptography;
 using System.Text;
@@ -17,15 +18,18 @@ public class RelayNatCallbackController : ControllerBase
 {
     private readonly INatRuleManager _natRuleManager;
     private readonly ICommandExecutor _commandExecutor;
+    private readonly IPortForwardingManager _portForwardingManager;
     private readonly ILogger<RelayNatCallbackController> _logger;
 
     public RelayNatCallbackController(
         INatRuleManager natRuleManager,
         ICommandExecutor commandExecutor,
+        IPortForwardingManager portForwardingManager,
         ILogger<RelayNatCallbackController> logger)
     {
         _natRuleManager = natRuleManager;
         _commandExecutor = commandExecutor;
+        _portForwardingManager = portForwardingManager;
         _logger = logger;
     }
 
@@ -97,6 +101,8 @@ public class RelayNatCallbackController : ControllerBase
                     "✓ NAT rules already configured for relay VM {VmId} at {VmIp} - skipping reconfiguration",
                     notification.VmId, notification.VmIp);
 
+                RestoreCustomPorts();
+
                 return Ok(new
                 {
                     success = true,
@@ -148,6 +154,8 @@ public class RelayNatCallbackController : ControllerBase
                 _logger.LogInformation(
                     "✓ CGNAT nodes can now connect to this relay at the host's public IP");
 
+                RestoreCustomPorts();
+
                 return Ok(new
                 {
                     success = true,
@@ -185,6 +193,15 @@ public class RelayNatCallbackController : ControllerBase
             });
         }
     }
+
+    /// <summary>
+    /// Gives a relay that reports in the customers' ports it has to pass on, and
+    /// points this host's rules at its address. A new relay VM knows none of them.
+    /// Runs on after the response: the relay doesn't wait for it, and an aborted
+    /// request must not leave the rules half done. It logs its own failures.
+    /// </summary>
+    private void RestoreCustomPorts() =>
+        _ = Task.Run(() => _portForwardingManager.ReconcileRulesAsync(CancellationToken.None));
 
     [HttpGet("nat-status/{vmId}")]
     public async Task<IActionResult> GetNatStatus(string vmId)
