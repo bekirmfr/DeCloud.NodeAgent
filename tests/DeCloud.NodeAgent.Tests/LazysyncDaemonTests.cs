@@ -100,13 +100,13 @@ public class LazysyncDaemonTests
 
     /// <summary>
     /// The signed confirmations go to the orchestrator byte for byte, and it gets the block
-    /// lists that it doesn't have.
+    /// lists that it doesn't have. One that the store lost must not keep the others from it.
     /// </summary>
     [Fact]
     public async Task Confirmations_ArePassedOnWithMissingLists()
     {
         var orchestrator = new Mock<IOrchestratorClient>();
-        orchestrator.Setup(o => o.ReportConfirmationsAsync(It.IsAny<byte[]>(), default)).ReturnsAsync(["cid-2"]);
+        orchestrator.Setup(o => o.ReportConfirmationsAsync(It.IsAny<byte[]>(), default)).ReturnsAsync(["lost", "cid-2"]);
         var store = new Store(new() { ["/confirmations"] = "{\"confirmations\":{}}", ["/blocks/cid-2"] = "0 a\n" });
 
         await Daemon(orchestrator.Object, new HttpClient(store)).ReportConfirmationsAsync("http://store", default);

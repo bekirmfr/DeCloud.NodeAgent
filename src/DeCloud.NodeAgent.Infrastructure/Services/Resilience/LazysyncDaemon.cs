@@ -229,8 +229,10 @@ public class LazysyncDaemon : BackgroundService
             var confirmations = await response.Content.ReadAsByteArrayAsync(ct);
             foreach (var cid in await _orchestratorClient.ReportConfirmationsAsync(confirmations, ct))
             {
-                var list = await _blockstoreClient.GetByteArrayAsync($"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}", ct);
-                await _orchestratorClient.SendBlockListAsync(list, ct);
+                // This store may have just lost one of them. That must not hold up the others.
+                using var list = await _blockstoreClient.GetAsync($"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}", ct);
+                if (list.IsSuccessStatusCode)
+                    await _orchestratorClient.SendBlockListAsync(await list.Content.ReadAsByteArrayAsync(ct), ct);
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -551,7 +553,7 @@ public class LazysyncDaemon : BackgroundService
     // multihash:    [0x12 sha2-256][0x20 = 32 bytes][sha256 digest]
     // ═══════════════════════════════════════════════════════════════════════
 
-    private static string ComputeCidV1(ReadOnlySpan<byte> data)
+    internal static string ComputeCidV1(ReadOnlySpan<byte> data)
     {
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(data, hash);
