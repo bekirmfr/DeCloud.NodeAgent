@@ -418,7 +418,7 @@ public class SystemVmWatchdogService : BackgroundService
                 // sees reality=Unhealthy with pending=null and immediately issues Delete.
                 // The pending Create activates the existing booting-VM shield in Decide():
                 //   reality=Unhealthy, pending=Create → Wait (shielded until CommandTimeout)
-                // giving the VM up to 20 minutes to come back — identical to the protection
+                // giving the VM up to 10 minutes to come back — identical to the protection
                 // a freshly-deployed VM gets during cloud-init.
                 var obligationRole = vm.Spec.Role switch
                 {

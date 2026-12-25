@@ -62,7 +62,7 @@ public sealed record OutstandingCommand
     /// Used to detect template drift while a Create is in flight.
     /// When the stored template revision exceeds this value and the VM
     /// has appeared (reality=Unhealthy), the Create is considered stale
-    /// and is cleared immediately rather than waiting for the 20-minute sweep.
+    /// and is cleared immediately rather than waiting for the 10-minute sweep.
     /// Zero for Delete commands (revision is irrelevant).
     /// </summary>
     public int TemplateRevision { get; init; }

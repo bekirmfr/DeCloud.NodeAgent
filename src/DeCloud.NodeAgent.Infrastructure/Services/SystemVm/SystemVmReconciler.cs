@@ -78,7 +78,7 @@ public sealed class SystemVmReconciler : BackgroundService
     // ── Constants ───────────────────────────────────────────────────────
 
     private static readonly TimeSpan ReconcileInterval = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(20);
+    private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(10);
 
     private static readonly IReadOnlyList<string> CanonicalRoles =
@@ -230,10 +230,10 @@ public sealed class SystemVmReconciler : BackgroundService
 
         // Converged: reality=Healthy means the Create shield has done its job.
         // Clear the stored command rather than only neutralising it inside Decide.
-        // Otherwise the entry survives to the 20-minute CommandTimeout sweep and
+        // Otherwise the entry survives to the 10-minute CommandTimeout sweep and
         // re-arms the shield if the VM turns Unhealthy again in the meantime —
         // Unhealthy + pending=Create → Wait, delaying Delete/redeploy by up to
-        // 20 minutes. Also stops the cycle log reporting pending=Create on a role
+        // 10 minutes. Also stops the cycle log reporting pending=Create on a role
         // that has already converged. This is the behaviour ActCreateAsync's
         // comment has always claimed.
         if (pendingOrNull?.Kind == OutstandingCommandKind.Create &&
@@ -600,7 +600,7 @@ public sealed class SystemVmReconciler : BackgroundService
         // Outstanding command is intentionally NOT cleared on success.
         // It remains live until the next cycle observes reality=Healthy
         // (cleared in EvaluateRoleAsync before Decide) or until the
-        // 20-minute CommandTimeout sweep expires it.
+        // 10-minute CommandTimeout sweep expires it.
         // This prevents the matrix from seeing pending=none + reality=Unhealthy
         // (VM booting through cloud-init) and issuing a premature Delete.
         try
@@ -741,7 +741,7 @@ public sealed class SystemVmReconciler : BackgroundService
         //   - reality=Healthy → converged normally, pending no longer needed
         //   - reality=None    → domain gone (user deleted it, or create failed)
         //                       handled by the 3-min pre-check above
-        //   - pending expired → SweepExpired (CommandTimeout=20min) cleared it;
+        //   - pending expired → SweepExpired (CommandTimeout=10min) cleared it;
         //                       next cycle sees pending=null + reality=Unhealthy → Delete
         //
         // This keeps one timeout in the system (CommandTimeout) rather than
