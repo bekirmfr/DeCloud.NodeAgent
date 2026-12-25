@@ -35,6 +35,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="DeCloud.NodeAgent.Tests" />
+    <InternalsVisibleTo Include="DeCloud.NodeAgent.SimHost" />
   </ItemGroup>
 
 </Project>

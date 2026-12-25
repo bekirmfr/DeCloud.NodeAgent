@@ -381,6 +381,16 @@ public interface IOrchestratorClient
         CancellationToken ct = default);
 
     /// <summary>
+    /// Pass on the confirmations of this node's block store (the answer of its GET
+    /// /confirmations, as it is). Returns the block lists that the orchestrator lacks to
+    /// rebuild a VM from them; none when the call failed.
+    /// </summary>
+    Task<IReadOnlyList<string>> ReportConfirmationsAsync(byte[] confirmations, CancellationToken ct = default);
+
+    /// <summary>Send one of the block lists that the orchestrator asked for.</summary>
+    Task SendBlockListAsync(byte[] list, CancellationToken ct = default);
+
+    /// <summary>
     /// Fetch ingress public URLs for all VMs on this node from the orchestrator.
     /// Endpoint: GET /api/nodes/me/vm-ingress
     ///

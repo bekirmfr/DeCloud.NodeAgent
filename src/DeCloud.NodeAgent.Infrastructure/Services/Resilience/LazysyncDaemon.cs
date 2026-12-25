@@ -168,6 +168,8 @@ public class LazysyncDaemon : BackgroundService
         }
         _blockstoreClient.DefaultRequestHeaders.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
 
+        await ReportConfirmationsAsync(blockstoreAddr, ct);
+
         var vms = _vmManager.GetRunningVms()
             .Where(v => // Replication-only enrolment: a VM with nothing to
                         // replicate has no reason to be in this cycle.
@@ -204,6 +206,38 @@ public class LazysyncDaemon : BackgroundService
             {
                 _logger.LogError(ex, "Lazysync failed for VM {VmId} — skipping", vm.VmId);
             }
+        }
+    }
+
+    /// <summary>
+    /// Passes on what the block store knows about confirmed copies: of the VMs on this node,
+    /// and of those it keeps copies of. After an outage the orchestrator so learns, from every
+    /// node that holds a copy, which version a lost VM can be rebuilt from. The confirmations
+    /// are signed by the block stores, so this node can't change them.
+    /// </summary>
+    internal async Task ReportConfirmationsAsync(string blockstoreAddr, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await _blockstoreClient.GetAsync($"{blockstoreAddr}/confirmations", ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogDebug("The block store has no confirmations: HTTP {Status}", (int)response.StatusCode);
+                return; // an earlier release
+            }
+
+            var confirmations = await response.Content.ReadAsByteArrayAsync(ct);
+            foreach (var cid in await _orchestratorClient.ReportConfirmationsAsync(confirmations, ct))
+            {
+                // This store may have just lost one of them. That must not hold up the others.
+                using var list = await _blockstoreClient.GetAsync($"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}", ct);
+                if (list.IsSuccessStatusCode)
+                    await _orchestratorClient.SendBlockListAsync(await list.Content.ReadAsByteArrayAsync(ct), ct);
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("Confirmed copies not reported, the next round tries again: {Error}", ex.Message);
         }
     }
 
@@ -409,6 +443,9 @@ public class LazysyncDaemon : BackgroundService
                 resourceId = vmId,
                 chunkCids = state.Chunks.Values.Distinct().ToList(),
                 allBlocks = true, // earlier versions of this agent sent only the changed ones
+                // Where on the disk each block belongs. The store keeps it with the copies, so
+                // a disk can be rebuilt from them alone.
+                chunkMap = state.Chunks,
                 // Null when the orchestrator didn't say: the store then deletes nothing.
                 confirmedVersion,
                 replicationFactor
@@ -516,7 +553,7 @@ public class LazysyncDaemon : BackgroundService
     // multihash:    [0x12 sha2-256][0x20 = 32 bytes][sha256 digest]
     // ═══════════════════════════════════════════════════════════════════════
 
-    private static string ComputeCidV1(ReadOnlySpan<byte> data)
+    internal static string ComputeCidV1(ReadOnlySpan<byte> data)
     {
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(data, hash);

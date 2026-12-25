@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -6,10 +7,13 @@ using System.Text.Json;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
+using DeCloud.NodeAgent.Services;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
 using DeCloud.Shared.Models;
 using Microsoft.Extensions.Options;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Signers;
 
 namespace DeCloud.NodeAgent.SimHost.Fakes;
 
@@ -20,10 +24,13 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 ///
 ///   1. The DHT and BlockStore VMs: join the orchestrator with the token of this
 ///      node's obligation, as the real VMs do on boot.
-///   2. LazysyncDaemon: reports one manifest for each running replicated VM, and
-///      again when the orchestrator asks to start over (ReseedVm).
+///   2. LazysyncDaemon: reports one version of each running replicated VM, and a new
+///      one when its lazysync.json is gone (ReseedVm). Goes on while the orchestrator
+///      is away, and passes on which copies the block stores confirmed.
 ///   3. The BlockStore VM's HTTP API on port 5090: says which blocks it holds.
-///   4. The DHT VM's HTTP API on port 8080: says which peers hold a block.
+///   4. The BlockStore VM of a VM's own node: asks the others which blocks they hold,
+///      signs that a version is complete there, and leaves that with them.
+///   5. The DHT VM's HTTP API on port 8080: says which peers hold a block.
 ///
 /// The orchestrator accepts only a mesh address (10.20.x.x) from these VMs, so
 /// copies are confirmed only when Node:PublicIp is one.
@@ -53,6 +60,21 @@ public sealed class SimulatedReplication : BackgroundService
     private readonly HashSet<string> _joined = new();
     private volatile string _blockStorePeerId = "";
     private volatile string[] _otherPeerIds = [];
+
+    /// <summary>The other block stores: peer id and address.</summary>
+    private volatile (string PeerId, string Ip)[] _otherStores = [];
+
+    /// <summary>The newest version of each VM on this node.</summary>
+    private readonly Dictionary<string, (int Version, Dictionary<long, string> Chunks)> _versions = new();
+
+    /// <summary>
+    /// A complete copy: what the block store of the VM's own node signed about it, and the
+    /// lists that say which block belongs where on the disk.
+    /// </summary>
+    private sealed record Copy(byte[] Statement, byte[] Signature, List<byte[]> Lists);
+
+    /// <summary>What this node's block store knows of, for its own VMs and for those it keeps copies of.</summary>
+    private readonly ConcurrentDictionary<string, Copy> _copies = new();
 
     /// <summary>The block store VM seen last, and since when it holds the blocks.</summary>
     private volatile Tuple<string, DateTime>? _store;
@@ -85,15 +107,22 @@ public sealed class SimulatedReplication : BackgroundService
                     _vms.GetRunningSystemVm(VmRole.BlockStore) is { } store)
                 {
                     if (_store?.Item1 != store.VmId)
+                    {
+                        _copies.Clear();
                         _store = Tuple.Create(store.VmId, _store == null
                             ? DateTime.UtcNow
                             : DateTime.UtcNow.AddSeconds(_sim.RefillSeconds));
+                    }
                     apis ??= Task.WhenAll(
                         ServeAsync(DhtApiPort, AnswerProviders, stoppingToken),
                         ServeAsync(BlockStoreApiPort, AnswerBlockStore, stoppingToken));
                     if (await JoinDhtAsync(http, dht.VmId, stoppingToken) &&
                         await JoinBlockStoreAsync(http, store.VmId, stoppingToken))
+                    {
                         await ReportManifestsAsync(stoppingToken);
+                        await ConfirmCopiesAsync(http, stoppingToken);
+                        await ReportCopiesAsync(stoppingToken);
+                    }
                 }
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
@@ -156,8 +185,9 @@ public sealed class SimulatedReplication : BackgroundService
         {
             // Addresses end in /p2p/<peer id>.
             var answer = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
-            _otherPeerIds = answer.GetProperty("bootstrapPeers").EnumerateArray()
-                .Select(a => a.GetString()!.Split('/')[^1]).ToArray();
+            _otherStores = answer.GetProperty("bootstrapPeers").EnumerateArray()
+                .Select(a => a.GetString()!.Split('/')).Select(a => (a[^1], a[2])).ToArray();
+            _otherPeerIds = _otherStores.Select(s => s.PeerId).ToArray();
         }
         if (_joined.Add(vmId)) _logger.LogInformation("Sim: {Api} VM {VmId} joined", api, vmId);
         return true;
@@ -180,22 +210,111 @@ public sealed class SimulatedReplication : BackgroundService
 
             // One block more than there are different ones: real disks repeat
             // content too, and a repeated block is stored only once.
-            var chunks = Enumerable.Range(0, _sim.VmDiskBlocks + 1).ToDictionary(
+            Dictionary<long, string> ChunksOf(int v) => Enumerable.Range(0, _sim.VmDiskBlocks + 1).ToDictionary(
                 i => (long)i * BlockSizeKb * 1024,
-                i => FakeCid($"{vm.VmId}/{i % _sim.VmDiskBlocks}"));
-
-            if (await _orchestrator.RegisterManifestAsync(
-                    vm.VmId, rootCid: FakeCid(vm.VmId), version: 1,
+                i => FakeCid($"{vm.VmId}/{v}/{i % _sim.VmDiskBlocks}"));
+            Task<ManifestReceipt?> ReportAsync(int v, Dictionary<long, string> chunks) =>
+                _orchestrator.RegisterManifestAsync(
+                    vm.VmId, rootCid: FakeCid($"{vm.VmId}/{v}"), version: v,
                     changedBlockCids: chunks.Values.Distinct().ToList(),
                     blockCount: chunks.Count, blockSizeKb: BlockSizeKb,
                     totalBytes: (long)chunks.Count * BlockSizeKb * 1024,
-                    replicationFactor: vm.Spec.ReplicationFactor, chunkMap: chunks, ct: ct) != null)
+                    replicationFactor: vm.Spec.ReplicationFactor, chunkMap: chunks, ct: ct);
+
+            var version = _versions.GetValueOrDefault(vm.VmId).Version + 1;
+            var receipt = await ReportAsync(version, ChunksOf(version));
+            if (receipt?.Version > version) // the VM was on another node before
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(state)!);
-                await File.WriteAllTextAsync(state, "{}", ct);
-                _logger.LogInformation("Sim: reported {Count} different blocks for VM {VmId}", _sim.VmDiskBlocks, vm.VmId);
+                version = receipt.Version + 1;
+                receipt = await ReportAsync(version, ChunksOf(version));
             }
+            _versions[vm.VmId] = (version, ChunksOf(version));
+            Directory.CreateDirectory(Path.GetDirectoryName(state)!);
+            await File.WriteAllTextAsync(state, "{}", ct);
+            _logger.LogInformation("Sim: v{Version} of VM {VmId} has {Count} different blocks{Away}",
+                version, vm.VmId, _sim.VmDiskBlocks, receipt == null ? ", not reported: no answer" : "");
         }
+    }
+
+    /// <summary>
+    /// As the block store does for the VMs of its own node (blockstore/src/confirm.go in
+    /// DeCloud.Builds).
+    /// </summary>
+    private async Task ConfirmCopiesAsync(HttpClient http, CancellationToken ct)
+    {
+        foreach (var vm in _vms.GetRunningVms())
+        {
+            if (!_versions.TryGetValue(vm.VmId, out var current)) continue;
+            var blocks = current.Chunks.Values.Distinct().ToArray();
+            var holders = new List<(string PeerId, string Ip)>();
+            foreach (var store in _otherStores)
+                if (await HoldsAllAsync(http, store.Ip, blocks, ct)) holders.Add(store);
+            var copies = Math.Min(vm.Spec.ReplicationFactor, _otherStores.Length);
+            if (copies == 0 || holders.Count < copies) continue;
+
+            // One list, as a simulated disk is smaller than the part that a list covers.
+            var list = Encoding.UTF8.GetBytes(string.Concat(
+                current.Chunks.OrderBy(c => c.Key).Select(c => $"{c.Key} {c.Value}\n")));
+            var statement = new
+            {
+                vmId = vm.VmId, version = current.Version, copies, blocks = blocks.Length,
+                lists = new[] { LazysyncDaemon.ComputeCidV1(list) }, blockSizeKb = BlockSizeKb,
+                totalBytes = (long)current.Chunks.Count * BlockSizeKb * 1024,
+                holders = holders.Take(copies).ToDictionary(h => h.PeerId, _ => blocks.Length + 1),
+                host = _blockStorePeerId, countedAt = DateTime.UtcNow,
+            };
+            if (!_copies.TryGetValue(vm.VmId, out var copy) || !SaysTheSame(copy.Statement, statement.version, statement.host))
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(statement);
+                copy = new Copy(bytes, await SignAsync(bytes, ct), [list]);
+                _copies[vm.VmId] = copy;
+                _logger.LogInformation("Sim: v{Version} of VM {VmId} confirmed", current.Version, vm.VmId);
+            }
+            foreach (var holder in holders.Take(copies))
+                (await http.PostAsJsonAsync($"http://{holder.Ip}:{BlockStoreApiPort}/copies/{vm.VmId}", copy, ct)).Dispose();
+        }
+    }
+
+    private static bool SaysTheSame(byte[] statement, int version, string host)
+    {
+        var said = JsonDocument.Parse(statement).RootElement;
+        return said.GetProperty("version").GetInt32() == version && said.GetProperty("host").GetString() == host;
+    }
+
+    private async Task<bool> HoldsAllAsync(HttpClient http, string ip, string[] cids, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await http.PostAsJsonAsync($"http://{ip}:{BlockStoreApiPort}/blocks/has", new { cids }, ct);
+            return response.IsSuccessStatusCode &&
+                   (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("missing").GetArrayLength() == 0;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<byte[]> SignAsync(byte[] statement, CancellationToken ct)
+    {
+        var state = await StateAsync<BlockStoreObligationState>(ObligationRole.BlockStore, ct);
+        var signer = new Ed25519Signer();
+        signer.Init(true, new Ed25519PrivateKeyParameters(Convert.FromBase64String(state!.Ed25519PrivateKeyBase64)));
+        byte[] message = [.. "decloud: copies confirmed\n"u8, .. statement];
+        signer.BlockUpdate(message, 0, message.Length);
+        return signer.GenerateSignature();
+    }
+
+    /// <summary>LazysyncDaemon.ReportConfirmationsAsync, without a block store VM to ask.</summary>
+    private async Task ReportCopiesAsync(CancellationToken ct)
+    {
+        if (_copies.IsEmpty) return;
+        var lists = _copies.Values.SelectMany(c => c.Lists).ToList();
+        var confirmations = _copies.ToDictionary(c => c.Key, c => new { statement = c.Value.Statement, signature = c.Value.Signature });
+        foreach (var cid in await _orchestrator.ReportConfirmationsAsync(
+                     JsonSerializer.SerializeToUtf8Bytes(new { confirmations }), ct))
+            if (lists.FirstOrDefault(l => LazysyncDaemon.ComputeCidV1(l) == cid) is { } list)
+                await _orchestrator.SendBlockListAsync(list, ct);
     }
 
     /// <summary>GET /providers/{cid}, as the DHT VM answers it.</summary>
@@ -206,12 +325,20 @@ public sealed class SimulatedReplication : BackgroundService
             .Prepend(_blockStorePeerId),
     };
 
-    /// <summary>GET /health and POST /blocks/has, as the BlockStore VM answers them. No answer while none runs.</summary>
+    /// <summary>
+    /// GET /health and POST /blocks/has, as the BlockStore VM answers them, and POST
+    /// /copies/{vmId}, which real ones exchange over libp2p. No answer while none runs.
+    /// </summary>
     private object? AnswerBlockStore(HttpListenerRequest request)
     {
         if (_store is not { } store || _vms.GetRunningSystemVm(VmRole.BlockStore)?.VmId != store.Item1) return null;
 
         if (request.Url!.AbsolutePath == "/health") return new { status = "ok", peerId = _blockStorePeerId };
+        if (request.Url.AbsolutePath.StartsWith("/copies/", StringComparison.Ordinal) && DateTime.UtcNow >= store.Item2)
+        {
+            _copies[request.Url.Segments[^1]] = JsonSerializer.Deserialize<Copy>(request.InputStream, JsonOptions.Wire)!;
+            return new { };
+        }
         if (request.Url.AbsolutePath != "/blocks/has") return null;
 
         var asked = JsonDocument.Parse(request.InputStream).RootElement.GetProperty("cids")
