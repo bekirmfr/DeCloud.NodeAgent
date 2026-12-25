@@ -2538,7 +2538,11 @@ configure_firewall() {
     # this machine and the VMs on the libvirt bridge, so it is opened on the
     # bridge only; the rule older installs added for every interface is removed.
     # (The agent refuses plain HTTP from the network either way.)
-    ufw allow ${AGENT_TLS_PORT}/tcp comment "DeCloud Agent API (HTTPS)" > /dev/null 2>&1 || true
+    # An operator's own rule for the HTTPS port (say, only from the orchestrator's
+    # address) is left as it is: this runs again on every update.
+    if ! ufw show added 2>/dev/null | grep -qE " ${AGENT_TLS_PORT}(/tcp)?( |$)"; then
+        ufw allow ${AGENT_TLS_PORT}/tcp comment "DeCloud Agent API (HTTPS)" > /dev/null 2>&1 || true
+    fi
     ufw delete allow ${AGENT_PORT}/tcp > /dev/null 2>&1 || true
     ufw allow in on virbr0 to any port ${AGENT_PORT} proto tcp comment "DeCloud Agent API (VMs)" > /dev/null 2>&1 || true
     log_success "Firewall: Agent API HTTPS port ${AGENT_TLS_PORT}/tcp; port ${AGENT_PORT}/tcp only from VMs on virbr0"
@@ -2572,14 +2576,10 @@ install_relay_nat_support() {
         }
     fi
 
-    # Install netfilter-persistent if not present
-    if ! command -v netfilter-persistent &> /dev/null; then
-        echo "→ Installing netfilter-persistent..."
-        apt-get install -y netfilter-persistent > /dev/null 2>&1 || {
-            echo "⚠ Warning: Could not install netfilter-persistent (optional)"
-        }
-    fi
-    
+    # Do not install netfilter-persistent here: ufw conflicts with it on Ubuntu
+    # 24.04+ and Debian 12+, so apt would remove the operator's firewall. The
+    # node agent puts its own rules back after a reboot.
+
     # Copy relay NAT manager script from file
     echo "→ Installing relay NAT manager..."
 
