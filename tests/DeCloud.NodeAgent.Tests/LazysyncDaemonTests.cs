@@ -98,6 +98,49 @@ public class LazysyncDaemonTests
         finally { Directory.Delete(folder, recursive: true); }
     }
 
+    /// <summary>
+    /// The signed confirmations go to the orchestrator byte for byte, and it gets the block
+    /// lists that it doesn't have.
+    /// </summary>
+    [Fact]
+    public async Task Confirmations_ArePassedOnWithMissingLists()
+    {
+        var orchestrator = new Mock<IOrchestratorClient>();
+        orchestrator.Setup(o => o.ReportConfirmationsAsync(It.IsAny<byte[]>(), default)).ReturnsAsync(["cid-2"]);
+        var store = new Store(new() { ["/confirmations"] = "{\"confirmations\":{}}", ["/blocks/cid-2"] = "0 a\n" });
+
+        await Daemon(orchestrator.Object, new HttpClient(store)).ReportConfirmationsAsync("http://store", default);
+
+        orchestrator.Verify(o => o.ReportConfirmationsAsync(It.Is<byte[]>(b => Text(b) == "{\"confirmations\":{}}"), default), Times.Once);
+        orchestrator.Verify(o => o.SendBlockListAsync(It.Is<byte[]>(b => Text(b) == "0 a\n"), default), Times.Once);
+    }
+
+    /// <summary>Neither an earlier block store nor an orchestrator that is away may end the round.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Confirmations_ThatCantBeReported_DontStopTheRound(bool storeAnswers)
+    {
+        var orchestrator = new Mock<IOrchestratorClient>();
+        orchestrator.Setup(o => o.ReportConfirmationsAsync(It.IsAny<byte[]>(), default)).ThrowsAsync(new HttpRequestException("away"));
+        var store = new Store(storeAnswers ? new() { ["/confirmations"] = "{}" } : new());
+
+        await Daemon(orchestrator.Object, new HttpClient(store)).ReportConfirmationsAsync("http://store", default);
+
+        orchestrator.Verify(o => o.ReportConfirmationsAsync(It.IsAny<byte[]>(), default), Times.Exactly(storeAnswers ? 1 : 0));
+        orchestrator.Verify(o => o.SendBlockListAsync(It.IsAny<byte[]>(), default), Times.Never);
+    }
+
+    private static string Text(byte[] bytes) => System.Text.Encoding.UTF8.GetString(bytes);
+
+    private class Store(Dictionary<string, string> answers) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(answers.TryGetValue(request.RequestUri!.AbsolutePath, out var answer)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer) }
+                : new HttpResponseMessage(HttpStatusCode.NotFound));
+    }
+
     /// <param name="orchestratorHolds">Null: the call fails.</param>
     private async Task<LazysyncState> ReportAsync(LazysyncState state, int? orchestratorHolds)
     {

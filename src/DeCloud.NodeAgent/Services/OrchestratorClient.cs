@@ -1448,6 +1448,30 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         }
     }
 
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<string>> ReportConfirmationsAsync(byte[] confirmations, CancellationToken ct = default)
+    {
+        if (!_nodeState.IsAuthenticated) return [];
+
+        using var content = new ByteArrayContent(confirmations);
+        content.Headers.ContentType = new("application/json");
+        using var response = await _httpClient.PostAsync("/api/blockstore/confirmations", content, ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return []; // an earlier release counts by itself
+        response.EnsureSuccessStatusCode();
+
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        return body.RootElement.GetProperty("missingLists").EnumerateArray().Select(c => c.GetString()!).ToList();
+    }
+
+    /// <inheritdoc/>
+    public async Task SendBlockListAsync(byte[] list, CancellationToken ct = default)
+    {
+        using var content = new ByteArrayContent(list);
+        content.Headers.ContentType = new("application/octet-stream");
+        using var response = await _httpClient.PostAsync("/api/blockstore/lists", content, ct);
+        response.EnsureSuccessStatusCode();
+    }
+
     /// <summary>
     /// Get supported VM images
     /// </summary>
