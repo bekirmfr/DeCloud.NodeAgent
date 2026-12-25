@@ -29,27 +29,27 @@ public class SystemVmRecoveryTests
             _reconciler.TrackFailing("dht", vm, T0.AddMinutes(minutes))).Action;
 
     [Fact]
-    public void A_failing_VM_is_kept_for_20_minutes_and_then_deleted()
+    public void A_failing_VM_is_kept_for_10_minutes_and_then_deleted()
     {
         Assert.Equal(MatrixAction.Wait, At(0, Vm(Reality.Unhealthy)));
-        Assert.Equal(MatrixAction.Wait, At(20, Vm(Reality.Unhealthy)));
-        Assert.Equal(MatrixAction.IssueDelete, At(20.5, Vm(Reality.Unhealthy)));
+        Assert.Equal(MatrixAction.Wait, At(10, Vm(Reality.Unhealthy)));
+        Assert.Equal(MatrixAction.IssueDelete, At(10.5, Vm(Reality.Unhealthy)));
     }
 
     [Fact]
     public void Recovering_starts_the_time_again()
     {
         At(0, Vm(Reality.Unhealthy));
-        Assert.Equal(MatrixAction.Wait, At(15, Vm(Reality.Healthy)));
-        Assert.Equal(MatrixAction.Wait, At(30, Vm(Reality.Unhealthy)));
-        Assert.Equal(MatrixAction.IssueDelete, At(50.5, Vm(Reality.Unhealthy)));
+        Assert.Equal(MatrixAction.Wait, At(8, Vm(Reality.Healthy)));
+        Assert.Equal(MatrixAction.Wait, At(15, Vm(Reality.Unhealthy)));
+        Assert.Equal(MatrixAction.IssueDelete, At(25.5, Vm(Reality.Unhealthy)));
     }
 
     [Fact]
     public void A_replacement_does_not_inherit_the_time_of_its_predecessor()
     {
         At(0, Vm(Reality.Unhealthy));
-        Assert.Equal(MatrixAction.Wait, At(25, Vm(Reality.Unhealthy, id: "b")));
+        Assert.Equal(MatrixAction.Wait, At(15, Vm(Reality.Unhealthy, id: "b")));
     }
 
     [Theory]

@@ -19,7 +19,7 @@ namespace DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
 ///     role per command per cycle, low enough to leave on in production.
 ///   • The CommandId is logged (it's not sensitive — just a UUID).
 ///   • Sweep logs at Warning when it actually expires entries — that's a
-///     genuine "something didn't ack in 20 minutes" signal worth investigating.
+///     genuine "something didn't ack in 10 minutes" signal worth investigating.
 /// </summary>
 public sealed class OutstandingCommands : IOutstandingCommands
 {
