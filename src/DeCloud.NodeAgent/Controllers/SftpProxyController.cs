@@ -28,6 +28,7 @@ public class SftpProxyController : ControllerBase
 
     private const int ChunkSize = 64 * 1024; // 64KB chunks for file transfer
     private const long MaxUploadSize = 500 * 1024 * 1024; // 500MB max file size
+    private const int MaxMessageSize = 1024 * 1024; // a chunk is about 90 KB with its base64 and JSON
 
     // Reuse ephemeral key cache from SshProxyController
     private static readonly ConcurrentDictionary<string, (string PrivateKey, DateTime ExpiresAt)>
@@ -184,6 +185,14 @@ public class SftpProxyController : ControllerBase
                     break;
                 }
 
+                if (messageBuffer.Count + result.Count > MaxMessageSize)
+                {
+                    _logger.LogWarning("SFTP message too large for VM {VmId}, closing", vmId);
+                    await webSocket.CloseAsync(
+                        WebSocketCloseStatus.MessageTooBig, "Message too large", CancellationToken.None);
+                    break;
+                }
+
                 messageBuffer.AddRange(buffer.Take(result.Count));
 
                 if (result.EndOfMessage)
@@ -202,6 +211,9 @@ public class SftpProxyController : ControllerBase
         }
         finally
         {
+            foreach (var upload in _uploads.Values) await upload.DisposeAsync();
+            _uploads.Clear();
+
             sftpClient?.Disconnect();
             sftpClient?.Dispose();
 
@@ -421,8 +433,9 @@ public class SftpProxyController : ControllerBase
         });
     }
 
-    // Track active uploads
-    private static readonly ConcurrentDictionary<string, UploadSession> _uploadSessions = new();
+    // Unfinished uploads of this connection. A controller serves one connection, so they
+    // end with it (HandleSftpSession).
+    private readonly Dictionary<string, SftpUpload> _uploads = new();
 
     private async Task HandleUploadStartAsync(WebSocket webSocket, SftpClient sftp, SftpCommand command)
     {
@@ -435,7 +448,7 @@ public class SftpProxyController : ControllerBase
             return;
         }
 
-        if (fileSize > MaxUploadSize)
+        if (fileSize < 0 || fileSize > MaxUploadSize)
         {
             await SendErrorAsync(webSocket, "FILE_TOO_LARGE",
                 $"File exceeds maximum size of {MaxUploadSize / 1024 / 1024}MB");
@@ -451,24 +464,23 @@ public class SftpProxyController : ControllerBase
             return;
         }
 
-        // Create upload session
-        var sessionId = Guid.NewGuid().ToString("N")[..8];
-        var session = new UploadSession
+        SftpUpload upload;
+        try
         {
-            SessionId = sessionId,
-            Path = path,
-            ExpectedSize = fileSize,
-            StartedAt = DateTime.UtcNow,
-            TempStream = new MemoryStream()
-        };
-
-        _uploadSessions[sessionId] = session;
+            upload = await SftpUpload.StartAsync(sftp, path, fileSize);
+        }
+        catch (Exception ex)
+        {
+            await SendErrorAsync(webSocket, "UPLOAD_ERROR", $"Failed to write file: {ex.Message}");
+            return;
+        }
+        _uploads[upload.Id] = upload;
 
         await SendResponseAsync(webSocket, new SftpResponse
         {
             Type = "upload_ready",
             Success = true,
-            SessionId = sessionId,
+            SessionId = upload.Id,
             Path = path
         });
     }
@@ -476,7 +488,7 @@ public class SftpProxyController : ControllerBase
     private async Task HandleUploadChunkAsync(WebSocket webSocket, SftpClient sftp, SftpCommand command)
     {
         if (string.IsNullOrEmpty(command.SessionId) ||
-            !_uploadSessions.TryGetValue(command.SessionId, out var session))
+            !_uploads.TryGetValue(command.SessionId, out var upload))
         {
             await SendErrorAsync(webSocket, "INVALID_SESSION", "Upload session not found");
             return;
@@ -491,20 +503,21 @@ public class SftpProxyController : ControllerBase
         try
         {
             var chunkBytes = Convert.FromBase64String(command.ChunkData);
-            await session.TempStream.WriteAsync(chunkBytes);
-            session.BytesReceived += chunkBytes.Length;
+            await upload.WriteAsync(chunkBytes);
 
             await SendResponseAsync(webSocket, new SftpResponse
             {
                 Type = "upload_progress",
                 Success = true,
                 SessionId = command.SessionId,
-                BytesReceived = session.BytesReceived,
-                ExpectedSize = session.ExpectedSize
+                BytesReceived = upload.BytesReceived
             });
         }
         catch (Exception ex)
         {
+            // One missing piece spoils the file, so the upload is over.
+            _uploads.Remove(command.SessionId);
+            await upload.DisposeAsync();
             await SendErrorAsync(webSocket, "CHUNK_ERROR", $"Failed to process chunk: {ex.Message}");
         }
     }
@@ -512,7 +525,7 @@ public class SftpProxyController : ControllerBase
     private async Task HandleUploadCompleteAsync(WebSocket webSocket, SftpClient sftp, SftpCommand command)
     {
         if (string.IsNullOrEmpty(command.SessionId) ||
-            !_uploadSessions.TryRemove(command.SessionId, out var session))
+            !_uploads.Remove(command.SessionId, out var upload))
         {
             await SendErrorAsync(webSocket, "INVALID_SESSION", "Upload session not found");
             return;
@@ -520,25 +533,20 @@ public class SftpProxyController : ControllerBase
 
         try
         {
-            // Reset stream position and write to SFTP
-            session.TempStream.Position = 0;
-
-            using var sftpStream = sftp.Create(session.Path);
-            await session.TempStream.CopyToAsync(sftpStream);
-
-            session.TempStream.Dispose();
+            await upload.CompleteAsync();
 
             await SendResponseAsync(webSocket, new SftpResponse
             {
                 Type = "upload_complete",
                 Success = true,
-                Path = session.Path,
-                FileSize = session.BytesReceived
+                SessionId = upload.Id,
+                Path = upload.Path,
+                FileSize = upload.BytesReceived
             });
         }
         catch (Exception ex)
         {
-            session.TempStream.Dispose();
+            await upload.DisposeAsync();
             await SendErrorAsync(webSocket, "UPLOAD_ERROR", $"Failed to write file: {ex.Message}");
         }
     }
@@ -824,7 +832,6 @@ public class SftpResponse
     public string? ChunkData { get; set; }
     public long? BytesSent { get; set; }
     public long? BytesReceived { get; set; }
-    public long? ExpectedSize { get; set; }
     public string? SessionId { get; set; }
     public List<SftpFileEntry>? Files { get; set; }
     public SftpFileEntry? File { get; set; }
@@ -841,16 +848,6 @@ public class SftpFileEntry
     public string Permissions { get; set; } = "";
     public string Owner { get; set; } = "";
     public string Group { get; set; } = "";
-}
-
-public class UploadSession
-{
-    public string SessionId { get; set; } = "";
-    public string Path { get; set; } = "";
-    public long ExpectedSize { get; set; }
-    public long BytesReceived { get; set; }
-    public DateTime StartedAt { get; set; }
-    public MemoryStream TempStream { get; set; } = new();
 }
 
 #endregion
