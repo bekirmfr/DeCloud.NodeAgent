@@ -332,6 +332,13 @@ function renderHardware() {
     set('hw-stor-detail', `${fmtBytes(snap.usedStorageBytes ?? 0)} / ${fmtBytes(snap.totalStorageBytes ?? 0)}`);
     setHwBar('hw-stor-bar', stP);
 
+    // Share of the last minute that programs had to wait. Absent if the kernel doesn't offer it.
+    const pr = snap.pressure;
+    const waiting = (id, v) => set(id, v == null ? '' : `waiting ${v.toFixed(0)}% of the last minute`);
+    waiting('hw-cpu-wait', pr?.cpuSome);
+    waiting('hw-ram-wait', pr?.memorySome);
+    waiting('hw-stor-wait', pr?.ioSome);
+
     const kvm = snap.kvmAvailable !== false;
     const kvmEl = $('hw-kvm');
     if (kvmEl) { kvmEl.textContent = kvm ? 'KVM Available' : 'KVM Unavailable'; kvmEl.style.color = kvm ? 'var(--primary)' : 'var(--danger)'; }

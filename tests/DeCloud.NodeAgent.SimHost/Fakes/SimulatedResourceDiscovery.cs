@@ -128,6 +128,7 @@ public sealed class SimulatedResourceDiscovery : IResourceDiscoveryService
     public Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default, bool runBenchmark = true) => Task.FromResult(Cpu());
     public Task<MemoryInfo> GetMemoryInfoAsync(CancellationToken ct = default) => Task.FromResult(Memory());
     public Task<List<StorageInfo>> GetStorageInfoAsync(CancellationToken ct = default) => Task.FromResult(Storage());
+    public long GetFreeDiskBytes(string path) => Storage().Sum(s => s.AvailableBytes);
     public Task<List<GpuInfo>> GetGpuInfoAsync(CancellationToken ct = default, bool forceRecheck = false) => Task.FromResult(new List<GpuInfo>());
     public Task<NetworkInfo> GetNetworkInfoAsync(CancellationToken ct = default) => Task.FromResult(Network());
     public IReadOnlyDictionary<string, string> GetActivePassthroughAssignments() => new Dictionary<string, string>();
@@ -156,6 +157,7 @@ public sealed class SimulatedResourceDiscovery : IResourceDiscoveryService
             TotalMemoryBytes = memory.TotalBytes,
             AllocatedMemoryBytes = allocatedMemory,
             UsedMemoryBytes = memory.UsedBytes,
+            HostFreeMemoryBytes = memory.AvailableBytes,
 
             TotalStorageBytes = storage.Sum(s => s.TotalBytes),
             AllocatedStorageBytes = _nodeMetadata.AllocatedStorageBytes ?? 0L,

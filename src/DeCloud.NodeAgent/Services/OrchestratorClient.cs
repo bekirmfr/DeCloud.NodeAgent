@@ -1043,7 +1043,9 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             NetworkInMbps = 0,
             NetworkOutMbps = 0,
             ActiveVmCount = heartbeat.ActiveVms.Count,
-            LoadAverage = 0
+            LoadAverage = 0,
+            HostFreeMemoryBytes = heartbeat.Resources.HostFreeMemoryBytes,
+            Pressure = heartbeat.Resources.Pressure
         };
 
         var activeVms = heartbeat.ActiveVms.Select(v => new HeartbeatVmInfo
