@@ -78,6 +78,10 @@ public interface IVmManager
     VmInstance? GetRunningSystemVm(VmRole? vmRole = null);
     Task<VmResourceUsage> GetVmUsageAsync(string vmId, CancellationToken ct = default);
     Task ReconcileAllWithLibvirtAsync(CancellationToken ct = default);
+    /// <summary>
+    /// False only when the hypervisor says that it has no such VM. Without a clear
+    /// answer this is true, because callers forget a VM that doesn't exist.
+    /// </summary>
     Task<bool> VmExistsAsync(string vmId, CancellationToken ct = default);
 
     /// <summary>

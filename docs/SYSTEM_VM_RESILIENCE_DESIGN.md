@@ -1038,7 +1038,7 @@ Action is a pure function of the triple:
 | no     | *         | None    | issue Delete                        |
 | yes    | None      | None    | issue Create (deps satisfied)       |
 | yes    | Healthy   | None    | nothing — converged                 |
-| yes    | Unhealthy, running < 20 min of failed checks | None | wait: a slow or restarting VM recovers by itself |
+| yes    | Unhealthy, running < 10 min of failed checks | None | wait: a slow or restarting VM recovers by itself |
 | yes    | Unhealthy, otherwise | None | issue Delete (next cycle: Create) |
 
 That is the entire state machine. Every scenario the previous orchestrator-

@@ -169,8 +169,16 @@ public sealed class SystemVmReconciler : BackgroundService
 
     // ── Cycle ────────────────────────────────────────────────────────────
 
-    private async Task RunCycleAsync(CancellationToken ct)
+    internal async Task RunCycleAsync(CancellationToken ct)
     {
+        // Until the VMs are loaded, "no VM" only means "not known yet", and acting on
+        // it would create a second one.
+        if (!_vmManager.IsVmListComplete)
+        {
+            _logger.LogInformation("SystemVmReconciler: the VMs are not loaded yet — waiting");
+            return;
+        }
+
         var obligations = await _obligationState.GetObligationsAsync(ct);
 
         foreach (var role in CanonicalRoles)

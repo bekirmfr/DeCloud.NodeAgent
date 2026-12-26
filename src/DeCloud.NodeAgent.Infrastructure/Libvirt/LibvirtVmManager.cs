@@ -139,6 +139,8 @@ public class LibvirtVmManager : IVmManager
         await _lock.WaitAsync(ct);
         try
         {
+            if (_initialized) return; // loaded by another caller while this one waited
+
             _logger.LogInformation("Initializing LibvirtVmManager with state recovery...");
 
             // Ensure QEMU guest agent channel directory exists
@@ -235,7 +237,12 @@ public class LibvirtVmManager : IVmManager
             {
                 var isDirty = false;
 
-                var actualState = await GetVmStateFromLibvirtAsync(vmId, ct);
+                if (await GetVmStateFromLibvirtAsync(vmId, ct) is not { } actualState)
+                {
+                    _logger.LogWarning(
+                        "Libvirt gave no state for VM {VmId} — keeping the last known one", vmId);
+                    continue;
+                }
 
                 if (_vms.ContainsKey(vmId))
                 {
@@ -424,7 +431,11 @@ public class LibvirtVmManager : IVmManager
                 .FirstOrDefault(g => g.Attribute("type")?.Value == "vnc");
             int? vncPort = graphics?.Attribute("port")?.Value != null ? int.Parse(graphics?.Attribute("port")?.Value) : null;
 
-            var state = await GetVmStateFromLibvirtAsync(vmId, ct);
+            if (await GetVmStateFromLibvirtAsync(vmId, ct) is not { } state)
+            {
+                _logger.LogWarning("Libvirt gave no state for VM {VmId}", vmId);
+                return null;
+            }
 
             var vmDir = Path.Combine(_options.VmStoragePath, vmId);
             VmSpec? savedSpec = null;
@@ -611,10 +622,15 @@ public class LibvirtVmManager : IVmManager
         _logger.LogDebug("Next vsock CID set to {Cid}", _nextVsockCid);
     }
 
-    public async Task<Shared.Enums.VmStatus> GetVmStateFromLibvirtAsync(string vmId, CancellationToken ct)
+    /// <summary>
+    /// The state libvirt reports, or null when it gave no clear answer (it timed out,
+    /// is restarting, or doesn't know the VM). No answer says nothing about the VM, and
+    /// "Stopped" would get a healthy system VM deleted at once.
+    /// </summary>
+    private async Task<VmStatus?> GetVmStateFromLibvirtAsync(string vmId, CancellationToken ct)
     {
         var result = await _executor.ExecuteAsync("virsh", $"domstate {vmId}", ct);
-        if (!result.Success) return VmStatus.Stopped;
+        if (!result.Success) return null;
 
         return result.StandardOutput.Trim().ToLower() switch
         {
@@ -623,7 +639,7 @@ public class LibvirtVmManager : IVmManager
             "shut off" => VmStatus.Stopped,
             "crashed" => VmStatus.Error,
             "in shutdown" => VmStatus.Stopping,
-            _ => VmStatus.Stopped
+            _ => null
         };
     }
 
@@ -1421,8 +1437,10 @@ public class LibvirtVmManager : IVmManager
             return VmOperationResult.Fail(vmId, "VM not found in libvirt", "NOT_FOUND");
         }
 
+        var statusBefore = VmStatus.Stopped;
         if (_vms.TryGetValue(vmId, out var instance))
         {
+            statusBefore = instance.Status;
             instance.Status = VmStatus.Stopping;
             await _repository.UpdateVmStateAsync(vmId, VmStatus.Stopping);
         }
@@ -1456,6 +1474,13 @@ public class LibvirtVmManager : IVmManager
                 await _repository.UpdateVmStateAsync(vmId, newStatus);
             }
             return VmOperationResult.Ok(vmId, force ? VmStatus.Stopped : VmStatus.Stopping);
+        }
+
+        // It is not stopping. Left as Stopping, it would stay so for as long as it runs.
+        if (instance != null)
+        {
+            instance.Status = statusBefore;
+            await _repository.UpdateVmStateAsync(vmId, statusBefore);
         }
 
         _logger.LogError("Failed to stop VM {VmId}: {Error}", vmId, result.StandardError);
@@ -1523,11 +1548,12 @@ public class LibvirtVmManager : IVmManager
             else if (await VmExistsAsync(vmId, ct))
             {
                 instance = await ReconstructVmInstanceAsync(vmId, ct);
-                if (instance != null)
-                {
-                    _vms[vmId] = instance;
-                    await _repository.SaveVmAsync(instance);
-                }
+                if (instance == null)
+                    return VmOperationResult.Fail(vmId,
+                        "VM is defined in libvirt but could not be read", "RECONSTRUCT_FAILED");
+
+                _vms[vmId] = instance;
+                await _repository.SaveVmAsync(instance);
             }
             if (instance == null)
             {
@@ -1548,11 +1574,21 @@ public class LibvirtVmManager : IVmManager
             }
         }
 
-        // Stop if running
-        var state = await GetVmStateFromLibvirtAsync(vmId, ct);
-        if (state == VmStatus.Running || state == VmStatus.Paused)
+        // Stop it unless it is known to be off. While it may still be running, its files
+        // and its record must stay: without them nobody would know that it runs. The
+        // caller tries again. (A process that waits for a hung disk can't be killed.)
+        if (await GetVmStateFromLibvirtAsync(vmId, ct) != VmStatus.Stopped)
         {
-            await _executor.ExecuteAsync("virsh", $"destroy {vmId}", ct);
+            var destroyed = await _executor.ExecuteAsync("virsh", $"destroy {vmId}", ct);
+            var notThere = SaysNoSuchVm(destroyed)
+                || destroyed.StandardError.Contains("domain is not running");
+
+            if (!destroyed.Success && !notThere)
+            {
+                _logger.LogError("VM {VmId} could not be stopped, so it is not deleted: {Error}",
+                    vmId, destroyed.StandardError);
+                return VmOperationResult.Fail(vmId, destroyed.StandardError, "DESTROY_FAILED");
+            }
             await Task.Delay(500, ct);
         }
 
@@ -1936,10 +1972,13 @@ public class LibvirtVmManager : IVmManager
         return usage;
     }
 
+    private static bool SaysNoSuchVm(CommandResult virsh) =>
+        !virsh.Success && virsh.StandardError.Contains("failed to get domain");
+
     public async Task<bool> VmExistsAsync(string vmId, CancellationToken ct = default)
     {
         var result = await _executor.ExecuteAsync("virsh", $"dominfo {vmId}", ct);
-        return result.Success;
+        return !SaysNoSuchVm(result);
     }
 
     /// <summary>
