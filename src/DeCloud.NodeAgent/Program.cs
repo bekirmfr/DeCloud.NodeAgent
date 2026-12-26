@@ -527,24 +527,30 @@ public class VmManagerInitializationService : BackgroundService
     {
         _logger.LogInformation("Initializing VM Manager and loading state from database...");
 
-        try
+        // Again until it works: the system VMs are left alone until the list is loaded.
+        while (!_vmManager.IsVmListComplete)
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(60));
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(60));
 
-            await _vmManager.InitializeAsync(cts.Token);
-            _logger.LogInformation("VM Manager initialization complete");
-        }
-        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
-        {
-            _logger.LogWarning(
-                "VM Manager initialization timed out after 60s — " +
-                "continuing without full reconciliation. " +
-                "Check libvirt connectivity (virsh list --all).");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to initialize VM Manager");
+                await _vmManager.InitializeAsync(cts.Token);
+                _logger.LogInformation("VM Manager initialization complete");
+                return;
+            }
+            catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    "VM Manager initialization timed out after 60s — trying again. " +
+                    "Check libvirt connectivity (virsh list --all).");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Failed to initialize VM Manager — trying again");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
         }
     }
 }
