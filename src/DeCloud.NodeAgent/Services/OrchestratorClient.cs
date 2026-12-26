@@ -72,6 +72,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     // badge and libvirt autostart (held VMs must not auto-start on a host restart).
     private HashSet<string> _heldVmIds = new();
     public IReadOnlyCollection<string> HeldVmIds => _heldVmIds;
+    public IReadOnlySet<string>? MovingVmIds { get; private set; }
 
     public OrchestratorClient(
         HttpClient httpClient,
@@ -1078,6 +1079,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             BaseImageUrl = v.BaseImageUrl,
             BaseImageHash = v.BaseImageHash,
             StartedAt = v.CreatedAt,
+            StoppedVersion = v.StoppedVersion,
             Services = v.Services?.Select(s => new HeartbeatServiceInfo
             {
                 Name = s.Name,
@@ -1220,6 +1222,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             foreach (var releasedId in previousHeld)
                 if (!newHeld.Contains(releasedId))
                     await _vmManager.SetComplianceHoldAsync(releasedId, false, ct); // released
+
+            MovingVmIds = (data.MovingVmIds ?? []).ToHashSet();
 
             // ── Settings drift warning ─────────────────────────────────────────
             if (data.SettingsDrift is not null)

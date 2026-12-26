@@ -221,6 +221,7 @@ public class HeartbeatService : BackgroundService
                         // See BASE_IMAGE_DESIGN.md §4.5.
                         BaseImageUrl = vm.Spec.BaseImageUrl,
                         BaseImageHash = vm.Spec.BaseImageHash,
+                        StoppedVersion = vm.Status == VmStatus.Stopped ? vm.StoppedVersion : null,
                         Services = vm.Services.Count > 0 ? vm.Services.Select(s => new VmServiceSummary
                         {
                             Name = s.Name,

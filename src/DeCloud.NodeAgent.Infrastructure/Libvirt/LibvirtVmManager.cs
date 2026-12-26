@@ -55,6 +55,7 @@ public class LibvirtVmManager : IVmManager
     private int _nextVncPort;
     private readonly object _copyRoundLock = new();
     private CopyRound? _copyRound; // the last one; there is never more than one at a time
+    private readonly HashSet<string> _starting = []; // VMs that StartVmAsync is busy with
     private uint _nextVsockCid = 3; // CID 0=hypervisor, 1=reserved, 2=host, 3+=guests
     private bool _initialized = false;
 
@@ -1321,6 +1322,28 @@ public class LibvirtVmManager : IVmManager
 
         _logger.LogInformation("Starting VM {VmId}", vmId);
 
+        // Its disk must not change while it is being read.
+        CopyRound? round;
+        lock (_copyRoundLock)
+        {
+            _starting.Add(vmId);
+            round = _copyRound;
+        }
+        try
+        {
+            if (round?.VmId == vmId) await round.EndAsync(ct);
+            return await StartDomainAsync(instance, ct);
+        }
+        finally
+        {
+            lock (_copyRoundLock) _starting.Remove(vmId);
+        }
+    }
+
+    private async Task<VmOperationResult> StartDomainAsync(VmInstance instance, CancellationToken ct)
+    {
+        var vmId = instance.VmId;
+        instance.StoppedVersion = null;
         var result = await _executor.ExecuteAsync("virsh", $"start {vmId}", ct);
 
         if (result.Success || result.StandardError.Contains("already active"))
@@ -1780,13 +1803,15 @@ public class LibvirtVmManager : IVmManager
     /// <summary>
     /// Start a copy round of a VM; dispose it when the round is over. Null if the VM isn't
     /// running (any more): it is marked as stopping before StopVmAsync looks for a round,
-    /// so either that call sees the round, or the round doesn't start.
+    /// so either that call sees the round, or the round doesn't start. A round of a VM that is
+    /// shut down (<paramref name="stopped"/>) works the same way with StartVmAsync.
     /// </summary>
-    public CopyRound? BeginCopyRound(string vmId, CancellationToken agentStopping)
+    public CopyRound? BeginCopyRound(string vmId, CancellationToken agentStopping, bool stopped = false)
     {
         lock (_copyRoundLock)
         {
-            if (!_vms.TryGetValue(vmId, out var vm) || vm.Status != VmStatus.Running) return null;
+            if (!_vms.TryGetValue(vmId, out var vm) || vm.Status != (stopped ? VmStatus.Stopped : VmStatus.Running) ||
+                stopped && _starting.Contains(vmId)) return null;
             return _copyRound = new CopyRound(vmId, agentStopping);
         }
     }
