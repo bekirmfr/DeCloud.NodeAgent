@@ -754,7 +754,9 @@ public class CommandProcessorService : BackgroundService
         // Clean up Direct Access ports (Smart Port Allocation)
         try
         {
-            var portMappings = await _portMappingRepository.GetByVmIdAsync(vmId);
+            // Not those this node relays: the VM may have moved from here to a node behind
+            // this relay, and then they lead to where it runs now.
+            var portMappings = (await _portMappingRepository.GetByVmIdAsync(vmId)).Where(m => !m.IsRelayed).ToList();
             if (portMappings.Any())
             {
                 _logger.LogInformation(

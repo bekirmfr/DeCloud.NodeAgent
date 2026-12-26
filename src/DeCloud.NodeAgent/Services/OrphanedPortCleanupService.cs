@@ -75,9 +75,10 @@ public class OrphanedPortCleanupService : BackgroundService
                 "Checking {MappingCount} port mappings against {VmCount} active VMs",
                 allMappings.Count, activeVmIds.Count);
 
-            // Find orphaned mappings
+            // Find orphaned mappings. A relayed port belongs to a VM on another node, so this
+            // node can't tell; the Orchestrator has it removed.
             var orphanedMappings = allMappings
-                .Where(m => !activeVmIds.Contains(m.VmId))
+                .Where(m => !m.IsRelayed && !activeVmIds.Contains(m.VmId))
                 .ToList();
 
             if (!orphanedMappings.Any())

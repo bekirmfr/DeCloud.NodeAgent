@@ -26,7 +26,8 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 ///      node's obligation, as the real VMs do on boot.
 ///   2. LazysyncDaemon: reports one version of each running replicated VM, and a new
 ///      one when its lazysync.json is gone (ReseedVm). Goes on while the orchestrator
-///      is away, and passes on which copies the block stores confirmed.
+///      is away, and passes on which copies the block stores confirmed. A VM that moves
+///      is reported too if it has no copies otherwise, and once more after its shutdown.
 ///   3. The BlockStore VM's HTTP API on port 5090: says which blocks it holds.
 ///   4. The BlockStore VM of a VM's own node: asks the others which blocks they hold,
 ///      signs that a version is complete there, and leaves that with them.
@@ -196,14 +197,26 @@ public sealed class SimulatedReplication : BackgroundService
     private async Task ReportManifestsAsync(CancellationToken ct)
     {
         // The same VMs LazysyncDaemon would pick.
-        foreach (var vm in _vms.GetRunningVms().Where(v =>
-                     v.Spec.Role == VmRole.General && v.Spec.ReplicationFactor > 0 &&
-                     v.IsFullyReady))
+        var moving = _orchestrator.MovingVmIds ?? new HashSet<string>();
+        foreach (var vm in _vms.GetAllVms().Where(v => v.Spec.Role == VmRole.General))
         {
             // Where the real daemon keeps its state. ReseedVm deletes it to have
             // everything reported again.
             var state = Path.Combine(_vmStoragePath, vm.VmId, "lazysync.json");
+            var stopped = vm.Status == VmStatus.Stopped;
+            if (stopped && moving.Contains(vm.VmId) && vm.StoppedVersion == null) Forget();
+            else if (stopped || !vm.IsFullyReady) continue;
+            if (vm.Spec.ReplicationFactor == 0 && !moving.Contains(vm.VmId))
+            {
+                Forget();
+                continue;
+            }
             if (File.Exists(state)) continue;
+
+            void Forget()
+            {
+                if (File.Exists(state)) File.Delete(state);
+            }
 
             _readySince.TryAdd(vm.VmId, DateTime.UtcNow);
             if (DateTime.UtcNow - _readySince[vm.VmId] < TimeSpan.FromSeconds(_sim.FirstSyncSeconds)) continue;
@@ -219,7 +232,7 @@ public sealed class SimulatedReplication : BackgroundService
                     changedBlockCids: chunks.Values.Distinct().ToList(),
                     blockCount: chunks.Count, blockSizeKb: BlockSizeKb,
                     totalBytes: (long)chunks.Count * BlockSizeKb * 1024,
-                    replicationFactor: vm.Spec.ReplicationFactor, chunkMap: chunks, ct: ct);
+                    replicationFactor: Math.Max(1, vm.Spec.ReplicationFactor), chunkMap: chunks, ct: ct);
 
             var version = _versions.GetValueOrDefault(vm.VmId).Version + 1;
             var receipt = await ReportAsync(version, ChunksOf(version));
@@ -231,6 +244,7 @@ public sealed class SimulatedReplication : BackgroundService
             _versions[vm.VmId] = (version, ChunksOf(version));
             Directory.CreateDirectory(Path.GetDirectoryName(state)!);
             await File.WriteAllTextAsync(state, "{}", ct);
+            if (stopped && receipt != null) vm.StoppedVersion = version;
             _logger.LogInformation("Sim: v{Version} of VM {VmId} has {Count} different blocks{Away}",
                 version, vm.VmId, _sim.VmDiskBlocks, receipt == null ? ", not reported: no answer" : "");
         }

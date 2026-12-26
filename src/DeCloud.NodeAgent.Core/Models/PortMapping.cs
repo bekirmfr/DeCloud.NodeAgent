@@ -27,6 +27,12 @@ public class PortMapping
     public int VmPort { get; set; }
 
     /// <summary>
+    /// Whether this node only passes the port on, to a node behind its relay. The VM runs
+    /// there, and that node knows the VM's port; here it is 0.
+    /// </summary>
+    public bool IsRelayed => VmPort == 0;
+
+    /// <summary>
     /// Public port on the node (e.g., 42156)
     /// Allocated from pool (40000-65535)
     /// </summary>
