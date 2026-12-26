@@ -35,6 +35,8 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
     private readonly LibvirtVmManager _manager;
     private CommandResult _domstate = new() { StandardOutput = "running\n" };
     private CommandResult _destroy = new();
+    private CommandResult _dominfo = new();
+    private CommandResult _shutdown = new();
 
     private string VmDir => Path.Combine(_storage, Vm);
 
@@ -47,6 +49,8 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
                 "list" => new CommandResult { StandardOutput = Vm + "\n" },
                 "domstate" => _domstate,
                 "destroy" => _destroy,
+                "dominfo" => _dominfo,
+                "shutdown" => _shutdown,
                 _ => new CommandResult(),
             });
 
@@ -131,6 +135,38 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
         _destroy = new CommandResult { ExitCode = 1, StandardError = error };
         Assert.True((await _manager.DeleteVmAsync(Vm)).Success);
         Assert.False(Directory.Exists(VmDir));
+    }
+
+    [Fact]
+    public async Task Without_an_answer_a_stop_fails_and_the_VM_is_not_forgotten()
+    {
+        _dominfo = _shutdown = TimedOut;
+        Assert.False((await _manager.StopVmAsync(Vm)).Success);
+        Assert.Equal(VmStatus.Running, _manager.GetAllVms().Single().Status);
+        Assert.Equal(VmStatus.Running, (await _repository.LoadVmAsync(Vm))!.Status);
+
+        _dominfo = _shutdown = new CommandResult();
+        Assert.True((await _manager.StopVmAsync(Vm)).Success);
+        Assert.Equal(VmStatus.Stopping, _manager.GetAllVms().Single().Status);
+    }
+
+    [Fact]
+    public async Task Stopping_a_VM_that_libvirt_does_not_have_forgets_it()
+    {
+        _dominfo = new CommandResult { ExitCode = 1, StandardError = "error: failed to get domain '" + Vm + "'\n" };
+        Assert.False((await _manager.StopVmAsync(Vm)).Success);
+        Assert.Empty(_manager.GetAllVms());
+    }
+
+    [Fact]
+    public async Task Without_an_answer_the_files_of_an_unknown_VM_are_not_deleted()
+    {
+        const string other = "0b8a4cdc-8232-4965-8fd7-dcc000000002";
+        Directory.CreateDirectory(Path.Combine(_storage, other));
+        _dominfo = _domstate = TimedOut;
+
+        Assert.False((await _manager.DeleteVmAsync(other)).Success);
+        Assert.True(Directory.Exists(Path.Combine(_storage, other)));
     }
 
     [Theory]

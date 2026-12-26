@@ -1414,8 +1414,10 @@ public class LibvirtVmManager : IVmManager
             return VmOperationResult.Fail(vmId, "VM not found in libvirt", "NOT_FOUND");
         }
 
+        var statusBefore = VmStatus.Stopped;
         if (_vms.TryGetValue(vmId, out var instance))
         {
+            statusBefore = instance.Status;
             instance.Status = VmStatus.Stopping;
             await _repository.UpdateVmStateAsync(vmId, VmStatus.Stopping);
         }
@@ -1449,6 +1451,13 @@ public class LibvirtVmManager : IVmManager
                 await _repository.UpdateVmStateAsync(vmId, newStatus);
             }
             return VmOperationResult.Ok(vmId, force ? VmStatus.Stopped : VmStatus.Stopping);
+        }
+
+        // It is not stopping. Left as Stopping, it would stay so for as long as it runs.
+        if (instance != null)
+        {
+            instance.Status = statusBefore;
+            await _repository.UpdateVmStateAsync(vmId, statusBefore);
         }
 
         _logger.LogError("Failed to stop VM {VmId}: {Error}", vmId, result.StandardError);
@@ -1548,7 +1557,7 @@ public class LibvirtVmManager : IVmManager
         if (await GetVmStateFromLibvirtAsync(vmId, ct) != VmStatus.Stopped)
         {
             var destroyed = await _executor.ExecuteAsync("virsh", $"destroy {vmId}", ct);
-            var notThere = destroyed.StandardError.Contains("failed to get domain")
+            var notThere = SaysNoSuchVm(destroyed)
                 || destroyed.StandardError.Contains("domain is not running");
 
             if (!destroyed.Success && !notThere)
@@ -1938,10 +1947,13 @@ public class LibvirtVmManager : IVmManager
         return usage;
     }
 
+    private static bool SaysNoSuchVm(CommandResult virsh) =>
+        !virsh.Success && virsh.StandardError.Contains("failed to get domain");
+
     public async Task<bool> VmExistsAsync(string vmId, CancellationToken ct = default)
     {
         var result = await _executor.ExecuteAsync("virsh", $"dominfo {vmId}", ct);
-        return result.Success;
+        return !SaysNoSuchVm(result);
     }
 
     /// <summary>
