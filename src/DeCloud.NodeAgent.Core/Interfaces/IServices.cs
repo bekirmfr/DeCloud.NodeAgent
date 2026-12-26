@@ -415,6 +415,12 @@ public interface IOrchestratorClient
     /// response. Informational — surfaced on the node dashboard. Empty until first set.
     /// </summary>
     IReadOnlyCollection<string> HeldVmIds { get; }
+
+    /// <summary>
+    /// VMs on this node that are moving to another one, from the latest heartbeat response.
+    /// Null before the first one.
+    /// </summary>
+    IReadOnlySet<string>? MovingVmIds { get; }
 }
 
 /// <summary>

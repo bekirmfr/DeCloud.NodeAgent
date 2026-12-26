@@ -3,8 +3,10 @@ using System.Text.Json;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Services;
+using DeCloud.Shared.Enums;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -177,6 +179,64 @@ public class LazysyncDaemonTests
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
     }
 
+    /// <summary>
+    /// The new node builds the disk from the last version. So there has to be one for each
+    /// shutdown, also if nothing changed, and it only counts once the block store has its list.
+    /// </summary>
+    [Fact]
+    public async Task MovingVm_GetsOneLastVersionForEachShutdown()
+    {
+        var folder = Directory.CreateTempSubdirectory("lazysync-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "vm", "disk.qcow2");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            FrozenDiskTests.Run("qemu-img", "create", "-f", "qcow2", path, "4M");
+            FrozenDiskTests.Run("qemu-io", "-c", "write -P 5 0 1M", path);
+            var orchestrator = new Mock<IOrchestratorClient>();
+            var store = new RecordingStore();
+            var daemon = Daemon(orchestrator.Object, new HttpClient(store), folder);
+            var vm = new VmInstance { VmId = "vm", Status = VmStatus.Stopped, Spec = new VmSpec { ReplicationFactor = 0 } };
+
+            store.TakesLists = false;
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            Assert.Null(vm.StoppedVersion);
+
+            store.TakesLists = true;
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            Assert.Equal(2, vm.StoppedVersion);
+            Assert.Equal([(1, 1), (2, 1)], store.Lists); // one copy, although it has none otherwise
+
+            vm.StoppedVersion = null; // it ran and was shut down again
+            FrozenDiskTests.Run("qemu-io", "-c", "write -P 6 1M 1M", path);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            Assert.Equal(3, vm.StoppedVersion);
+            Assert.Equal(2, store.Blocks);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private class RecordingStore : HttpMessageHandler
+    {
+        public bool TakesLists;
+        public int Blocks;
+        public readonly List<(int Version, int Copies)> Lists = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.AbsolutePath == "/blocks") Blocks++;
+            else
+            {
+                var list = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement;
+                Lists.Add((list.GetProperty("version").GetInt32(), list.GetProperty("replicationFactor").GetInt32()));
+                if (!TakesLists) return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
     /// <param name="orchestratorHolds">Null: the call fails.</param>
     private async Task<LazysyncState> ReportAsync(LazysyncState state, int? orchestratorHolds)
     {
@@ -199,10 +259,13 @@ public class LazysyncDaemonTests
         return state;
     }
 
-    private static LazysyncDaemon Daemon(IOrchestratorClient orchestrator, HttpClient blockStore) => new(
+    private static LazysyncDaemon Daemon(IOrchestratorClient orchestrator, HttpClient blockStore, string storage = "") => new(
         null!, Mock.Of<ICommandExecutor>(), orchestrator,
-        Options.Create(new LibvirtVmManagerOptions()), Mock.Of<IQmpClient>(), Mock.Of<IObligationStateService>(), blockStore,
-        NullLogger<LazysyncDaemon>.Instance);
+        Options.Create(new LibvirtVmManagerOptions { VmStoragePath = storage }), Mock.Of<IQmpClient>(),
+        Mock.Of<IObligationStateService>(), blockStore, NullLogger<LazysyncDaemon>.Instance)
+    {
+        FrozenDiskSocket = Path.Combine(storage, "disk.sock"),
+    };
 
     private class FullStore : HttpMessageHandler
     {

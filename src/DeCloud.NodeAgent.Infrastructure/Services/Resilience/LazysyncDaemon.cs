@@ -72,17 +72,24 @@ namespace DeCloud.NodeAgent.Services;
 ///   state = 1× after MergeOverlayAsync completes. This is the honest
 ///   price of correct coherence.
 ///
+/// A VM that is moving to another node is copied like the others, also with a
+/// ReplicationFactor of 0. Once it is shut down, its disk is read once more, in place and
+/// without a snapshot: that last version is what the new node builds the disk from.
+///
 /// State persisted per VM: {VmStoragePath}/{vmId}/lazysync.json
 /// </summary>
 public class LazysyncDaemon : BackgroundService
 {
     private static readonly TimeSpan CycleInterval = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(5);
+    // A moving VM is down between its shutdown and the last version, so that isn't left to
+    // the next cycle.
+    private static readonly TimeSpan MovingInterval = TimeSpan.FromSeconds(10);
     private const int BlockSizeBytes = 1024 * 1024; // 1 MB
     private const int BlockSizeKb = 1024;
 
     // One is enough: VMs are synced one after another.
-    private const string FrozenDiskSocket = "/run/decloud/lazysync-disk.sock";
+    internal string FrozenDiskSocket { get; init; } = "/run/decloud/lazysync-disk.sock";
 
     // No per-cycle block cap is applied during seeding.
     //
@@ -112,6 +119,7 @@ public class LazysyncDaemon : BackgroundService
     private readonly IObligationStateService _obligationState;
     private readonly HttpClient _blockstoreClient;
     private readonly ILogger<LazysyncDaemon> _logger;
+    private HashSet<string> _moving = []; // as the block store was told last
 
     public LazysyncDaemon(
         LibvirtVmManager vmManager,
@@ -136,15 +144,21 @@ public class LazysyncDaemon : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("LazysyncDaemon started — first cycle in {Delay}", StartupDelay);
-        await Task.Delay(StartupDelay, stoppingToken);
+        var next = DateTime.UtcNow + StartupDelay;
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { await RunCycleAsync(stoppingToken); }
+            var due = DateTime.UtcNow >= next;
+            try
+            {
+                if (due || _moving.Count > 0 || _orchestratorClient.MovingVmIds is { Count: > 0 })
+                    await RunCycleAsync(onlyMoving: !due, stoppingToken);
+            }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) { _logger.LogError(ex, "LazysyncDaemon cycle failed"); }
 
-            await Task.Delay(CycleInterval, stoppingToken);
+            if (due) next = DateTime.UtcNow + CycleInterval;
+            await Task.Delay(MovingInterval, stoppingToken);
         }
 
         _logger.LogInformation("LazysyncDaemon stopped");
@@ -154,7 +168,8 @@ public class LazysyncDaemon : BackgroundService
     // Cycle
     // ═══════════════════════════════════════════════════════════════════════
 
-    private async Task RunCycleAsync(CancellationToken ct)
+    /// <param name="onlyMoving">Between the cycles: only what a moving VM is waiting for.</param>
+    private async Task RunCycleAsync(bool onlyMoving, CancellationToken ct)
     {
         // Lazysync is replication and nothing else (Decision 18). With no local
         // BlockStore VM there is nowhere to push, so the cycle has no work —
@@ -169,15 +184,17 @@ public class LazysyncDaemon : BackgroundService
         }
         _blockstoreClient.DefaultRequestHeaders.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
 
+        await NoteMovingAsync(blockstoreAddr, ct);
         var storeConfirms = await ReportConfirmationsAsync(blockstoreAddr, ct);
 
-        var vms = _vmManager.GetRunningVms()
-            .Where(v => // Replication-only enrolment: a VM with nothing to
+        var vms = _vmManager.GetAllVms()
+            .Where(v => (v.Status == VmStatus.Running || v.Status == VmStatus.Stopped && _moving.Contains(v.VmId)) &&
+                        (!onlyMoving || _moving.Contains(v.VmId)) && // Replication-only enrolment: a VM with nothing to
                         // replicate has no reason to be in this cycle.
                         // Containers have no qcow2 overlay to snapshot — always
                         // true, now stated rather than assumed.
                         v.Spec.Role == VmRole.General &&
-                        v.Spec.ReplicationFactor > 0 &&
+                        (v.Spec.ReplicationFactor > 0 || _moving.Contains(v.VmId)) &&
                         v.Spec.DeploymentMode != DeploymentMode.Container &&
                         // A held VM must not be replicated. It is force-stopped on hold,
                         // so it normally drops out of GetRunningVms() anyway — but the
@@ -185,19 +202,25 @@ public class LazysyncDaemon : BackgroundService
                         // not push (nor, for a content hold, keep spreading) its blocks in
                         // that window. Explicit guard — does not rely on the stop landing.
                         !v.ComplianceHold &&
-                        v.IsFullyReady)  // wait for cloud-init + guest agent
+                        // Wait for cloud-init + guest agent.
+                        (v.IsFullyReady || v.Status == VmStatus.Stopped))
             .ToList();
 
         if (vms.Count == 0) return;
 
-        _logger.LogInformation("LazysyncDaemon: syncing {Count} VM(s)", vms.Count);
+        if (!onlyMoving) _logger.LogInformation("LazysyncDaemon: syncing {Count} VM(s)", vms.Count);
 
         foreach (var vm in vms)
         {
             if (ct.IsCancellationRequested) break;
-            using var round = _vmManager.BeginCopyRound(vm.VmId, ct);
+            var stopped = vm.Status == VmStatus.Stopped;
+            using var round = _vmManager.BeginCopyRound(vm.VmId, ct, stopped);
             if (round == null) continue;
-            try { await SyncVmAsync(vm, blockstoreAddr, storeConfirms, round.Token); }
+            try
+            {
+                if (stopped) await SyncStoppedVmAsync(vm, blockstoreAddr, round.Token);
+                else await SyncVmAsync(vm, blockstoreAddr, storeConfirms, onlyMoving, round.Token);
+            }
             catch (Exception) when (round.Token.IsCancellationRequested)
             {
                 _logger.LogInformation(
@@ -208,6 +231,24 @@ public class LazysyncDaemon : BackgroundService
                 _logger.LogError(ex, "Lazysync failed for VM {VmId} — skipping", vm.VmId);
             }
         }
+    }
+
+    /// <summary>
+    /// Has the block store ask who keeps which VM as soon as one is to move, or no longer is.
+    /// A VM without copies has some only while it moves: afterwards the stores delete them, so
+    /// the next move has to begin with all blocks again.
+    /// </summary>
+    private async Task NoteMovingAsync(string blockstoreAddr, CancellationToken ct)
+    {
+        if (_orchestratorClient.MovingVmIds is not { } moving) return; // not heard from it yet
+        foreach (var vm in _vmManager.GetAllVms())
+            if (vm.Spec.ReplicationFactor == 0 && !moving.Contains(vm.VmId) && File.Exists(StatePath(vm.VmId)))
+                File.Delete(StatePath(vm.VmId));
+
+        if (moving.SetEquals(_moving)) return;
+        // One of an earlier release doesn't know this, and asks by itself every ten minutes.
+        using var response = await _blockstoreClient.PostAsync($"{blockstoreAddr}/guests/refresh", null, ct);
+        _moving = [.. moving];
     }
 
     /// <summary>
@@ -290,7 +331,9 @@ public class LazysyncDaemon : BackgroundService
     // Per-VM sync
     // ═══════════════════════════════════════════════════════════════════════
 
-    private async Task SyncVmAsync(VmInstance vm, string blockstoreAddr, bool storeConfirms, CancellationToken ct)
+    /// <param name="onlyFirst">Whether to do nothing if the VM has a version already.</param>
+    private async Task SyncVmAsync(
+        VmInstance vm, string blockstoreAddr, bool storeConfirms, bool onlyFirst, CancellationToken ct)
     {
         var diskPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId, "disk.qcow2");
         if (!File.Exists(diskPath))
@@ -300,6 +343,8 @@ public class LazysyncDaemon : BackgroundService
         }
 
         var state = await LoadStateAsync(vm.VmId);
+        if (onlyFirst && state.Version > 0) return;
+
         // Use VM's storage directory. NodeAgent pre-creates the file here;
         // AppArmor access is granted per-VM via GrantScratchAppArmorAsync.
         // /tmp/ is blocked by the per-VM AppArmor confinement regardless.
@@ -372,64 +417,19 @@ public class LazysyncDaemon : BackgroundService
                 "VM {VmId}: snapshot taken — disk.qcow2 frozen, writes redirected to overlay node={Node}",
                 vm.VmId, newOverlayNode);
 
-            List<(long Offset, string Cid)> changedChunks;
-            List<long> zeroedChunks;
-            long totalBytes;
-            var isSeeding = state.Version == 0;
-
-            // disk.qcow2 does not change until the merge, so it is read where it is.
-            using (var disk = await FrozenDisk.OpenAsync(diskPath, FrozenDiskSocket, ct))
+            // Steps 2-7. disk.qcow2 does not change until the merge, so it is read where it is.
+            if (await MakeVersionAsync(vm, diskPath, state, blockstoreAddr, evenIfSame: false, ct) is not { } version)
             {
-                // ── Step 2-4: Scan, compute CIDs, diff against manifest ────────────
-                (changedChunks, zeroedChunks, totalBytes) = await ScanChunksAsync(disk, state, ct);
-
-                if (changedChunks.Count == 0 && zeroedChunks.Count == 0)
-                {
-                    _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
-                    return;
-                }
-
-                // Step 5: Push new blocks to BlockStore
-                // All changed blocks are pushed in a single cycle — no cap applied.
-                // The receiver's worker pool handles the burst safely. See class-level
-                // comment on SeedingMaxBlocksPerCycle for full rationale.
-                await PushBlocksAsync(vm.VmId, disk, changedChunks, blockstoreAddr, state.Version + 1, ct);
+                _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
+                return;
             }
-
-            // Step 6: Update state
-            foreach (var (offset, cid) in changedChunks)
-                state.Chunks[offset] = cid;
-            foreach (var offset in zeroedChunks)
-                state.Chunks.Remove(offset);
-            state.Version++;
-            state.TotalBytes = totalBytes;
-            state.LastSyncAt = DateTime.UtcNow;
-
-            // Step 7: Report manifest to orchestrator
-            var rootCid = ComputeRootCid(state.Chunks);
-            var confirmedVersion = await RegisterVersionAsync(
-                vm.VmId, state, rootCid, changedChunks.Select(c => c.Cid).ToList(),
-                isSeeding, vm.Spec.ReplicationFactor, ct);
 
             // Step 8: Merge overlay back into disk.qcow2, delete overlay file.
             // After this call: disk.qcow2 is self-contained and writable by QEMU.
             await MergeBackAsync(vm.VmId, diskPath);
             overlayMerged = true;
 
-            // Step 9: Persist state
-            await SaveStateAsync(vm.VmId, state);
-
-            // Step 10: Tell the local block store which blocks this version uses. Only from
-            // this can the stores know what to copy and which blocks are outdated.
-            // Not cut off when the agent stops: without this list the stores take the blocks
-            // that are new in this version for outdated ones.
-            await NotifyBlockstoreManifestAsync(
-                blockstoreAddr, vm.VmId, rootCid, state, confirmedVersion, totalBytes,
-                vm.Spec.ReplicationFactor, CancellationToken.None);
-
-            _logger.LogInformation(
-                "VM {VmId}: lazysync v{Version} — {Changed} changed, {Zeroed} now zero / {Total} chunks, {Bytes} bytes",
-                vm.VmId, state.Version, changedChunks.Count, zeroedChunks.Count, state.Chunks.Count, totalBytes);
+            await KeepVersionAsync(vm, state, version, blockstoreAddr);
         }
         finally
         {
@@ -463,6 +463,91 @@ public class LazysyncDaemon : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Makes the last version of a moving VM: its disk as it is now that it is shut down. Once
+    /// for each shutdown, also if nothing changed, so that it can be told from earlier ones.
+    /// </summary>
+    internal async Task SyncStoppedVmAsync(VmInstance vm, string blockstoreAddr, CancellationToken ct)
+    {
+        var diskPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId, "disk.qcow2");
+        var state = await LoadStateAsync(vm.VmId);
+        var written = File.GetLastWriteTimeUtc(diskPath);
+        if (state.StoppedDiskWrittenAt != written)
+        {
+            var version = await MakeVersionAsync(vm, diskPath, state, blockstoreAddr, evenIfSame: true, ct);
+            if (!await KeepVersionAsync(vm, state, version!, blockstoreAddr)) return; // the next round tries again
+            state.StoppedDiskWrittenAt = written;
+            await SaveStateAsync(vm.VmId, state);
+        }
+        vm.StoppedVersion = state.Version;
+    }
+
+    private record NewVersion(string RootCid, int? Confirmed, int Changed, int Zeroed);
+
+    /// <summary>Steps 2-7. Returns null if the disk is the same as in the last version.</summary>
+    private async Task<NewVersion?> MakeVersionAsync(
+        VmInstance vm, string diskPath, LazysyncState state, string blockstoreAddr, bool evenIfSame, CancellationToken ct)
+    {
+        List<(long Offset, string Cid)> changedChunks;
+        List<long> zeroedChunks;
+        long totalBytes;
+        var isSeeding = state.Version == 0;
+
+        using (var disk = await FrozenDisk.OpenAsync(diskPath, FrozenDiskSocket, ct))
+        {
+            // ── Step 2-4: Scan, compute CIDs, diff against manifest ────────────
+            (changedChunks, zeroedChunks, totalBytes) = await ScanChunksAsync(disk, state, ct);
+
+            if (!evenIfSame && changedChunks.Count == 0 && zeroedChunks.Count == 0) return null;
+
+            // Step 5: Push new blocks to BlockStore
+            // All changed blocks are pushed in a single cycle — no cap applied.
+            // The receiver's worker pool handles the burst safely. See class-level
+            // comment on SeedingMaxBlocksPerCycle for full rationale.
+            await PushBlocksAsync(vm.VmId, disk, changedChunks, blockstoreAddr, state.Version + 1, ct);
+        }
+
+        // Step 6: Update state
+        foreach (var (offset, cid) in changedChunks)
+            state.Chunks[offset] = cid;
+        foreach (var offset in zeroedChunks)
+            state.Chunks.Remove(offset);
+        state.Version++;
+        state.TotalBytes = totalBytes;
+        state.LastSyncAt = DateTime.UtcNow;
+
+        // Step 7: Report manifest to orchestrator
+        var rootCid = ComputeRootCid(state.Chunks);
+        var confirmedVersion = await RegisterVersionAsync(
+            vm.VmId, state, rootCid, changedChunks.Select(c => c.Cid).ToList(),
+            isSeeding, vm.Spec.ReplicationFactor, ct);
+        return new NewVersion(rootCid, confirmedVersion, changedChunks.Count, zeroedChunks.Count);
+    }
+
+    /// <summary>
+    /// Steps 9 and 10. Not cut off when the agent stops. Returns whether the block store knows
+    /// the version now.
+    /// </summary>
+    private async Task<bool> KeepVersionAsync(VmInstance vm, LazysyncState state, NewVersion version, string blockstoreAddr)
+    {
+        // Step 9: Persist state
+        await SaveStateAsync(vm.VmId, state);
+
+        // Step 10: Tell the local block store which blocks this version uses. Only from
+        // this can the stores know what to copy and which blocks are outdated.
+        // Not cut off when the agent stops: without this list the stores take the blocks
+        // that are new in this version for outdated ones.
+        // To the store, 0 copies means that nobody said: a moving VM without copies has one.
+        var known = await NotifyBlockstoreManifestAsync(
+            blockstoreAddr, vm.VmId, version.RootCid, state, version.Confirmed, state.TotalBytes,
+            Math.Max(1, vm.Spec.ReplicationFactor), CancellationToken.None);
+
+        _logger.LogInformation(
+            "VM {VmId}: lazysync v{Version} — {Changed} changed, {Zeroed} now zero / {Total} chunks, {Bytes} bytes",
+            vm.VmId, state.Version, version.Changed, version.Zeroed, state.Chunks.Count, state.TotalBytes);
+        return known;
+    }
+
     /// <summary>Never cut off when the agent stops: the VM would stay on the overlay.</summary>
     private async Task<string?> MergeBackAsync(string vmId, string diskPath)
     {
@@ -472,7 +557,7 @@ public class LazysyncDaemon : BackgroundService
         return merged;
     }
 
-    private async Task NotifyBlockstoreManifestAsync(
+    private async Task<bool> NotifyBlockstoreManifestAsync(
         string blockstoreAddr,
         string vmId,
         string rootCid,
@@ -515,10 +600,12 @@ public class LazysyncDaemon : BackgroundService
                 _logger.LogWarning(
                     "VM {VmId}: blockstore manifest notify returned {Status}",
                     vmId, response.StatusCode);
+            return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "VM {VmId}: blockstore manifest notify failed", vmId);
+            return false;
         }
     }
 
@@ -882,4 +969,10 @@ public class LazysyncState
 
     /// <summary>When the last successful sync completed.</summary>
     public DateTime LastSyncAt { get; set; } = DateTime.MinValue;
+
+    /// <summary>
+    /// When the disk was last written, if this version was made after the VM was shut down.
+    /// Once the VM runs again, the disk is newer.
+    /// </summary>
+    public DateTime? StoppedDiskWrittenAt { get; set; }
 }
