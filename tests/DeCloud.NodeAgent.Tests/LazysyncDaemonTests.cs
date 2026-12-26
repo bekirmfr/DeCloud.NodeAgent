@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Core.Interfaces.State;
@@ -125,10 +126,45 @@ public class LazysyncDaemonTests
         orchestrator.Setup(o => o.ReportConfirmationsAsync(It.IsAny<byte[]>(), default)).ThrowsAsync(new HttpRequestException("away"));
         var store = new Store(storeAnswers ? new() { ["/confirmations"] = "{}" } : new());
 
-        await Daemon(orchestrator.Object, new HttpClient(store)).ReportConfirmationsAsync("http://store", default);
+        var storeConfirms = await Daemon(orchestrator.Object, new HttpClient(store)).ReportConfirmationsAsync("http://store", default);
 
+        Assert.Equal(storeAnswers, storeConfirms);
         orchestrator.Verify(o => o.ReportConfirmationsAsync(It.IsAny<byte[]>(), default), Times.Exactly(storeAnswers ? 1 : 0));
         orchestrator.Verify(o => o.SendBlockListAsync(It.IsAny<byte[]>(), default), Times.Never);
+    }
+
+    /// <summary>
+    /// A new version waits only while the last one can still be completed. In every other case,
+    /// also when the store gives no answer, the round goes on as usual.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "still being copied", 7, 6, "a b", "a b")]
+    [InlineData(true, "never confirmed", 7, null, "a b", "a b")]
+    [InlineData(false, "confirmed", 7, 7, "a b", "a b")]
+    [InlineData(false, "the store lost a block", 7, 6, "a b", "a")]
+    [InlineData(false, "the store wasn't told about version 7", 6, 6, "a b", "a b")]
+    [InlineData(false, "the store lost the VM", null, null, "", "")]
+    [InlineData(false, "the store can't say what it has", 7, 6, "a b", null)]
+    public async Task NextVersion_WaitsWhileTheLastOneIsCopied(
+        bool waits, string because, int? stored, int? confirmed, string blocks, string? held)
+    {
+        static string List(string cids) => JsonSerializer.Serialize(cids.Split(' '));
+        var answers = new Dictionary<string, string>();
+        if (stored != null)
+        {
+            var confirmation = "";
+            if (confirmed != null)
+            {
+                var statement = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($$"""{"vmId":"vm","version":{{confirmed}}}"""));
+                confirmation = $$""","confirmation":{"statement":"{{statement}}","signature":"AA=="}""";
+            }
+            answers["/owners/vm"] = $$"""{"vmId":"vm","cids":{{List(blocks)}},"hosting":true,"version":{{stored}}{{confirmation}}}""";
+        }
+        if (held != null) answers["/blocks/has"] = $$"""{"present":{{List(held)}}}""";
+
+        var daemon = Daemon(Mock.Of<IOrchestratorClient>(), new HttpClient(new Store(answers)));
+
+        Assert.True(waits == await daemon.IsStillBeingCopiedAsync("http://store", "vm", version: 7, default), because);
     }
 
     private static string Text(byte[] bytes) => System.Text.Encoding.UTF8.GetString(bytes);

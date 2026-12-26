@@ -9,6 +9,7 @@ using DeCloud.Shared.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -168,7 +169,7 @@ public class LazysyncDaemon : BackgroundService
         }
         _blockstoreClient.DefaultRequestHeaders.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
 
-        await ReportConfirmationsAsync(blockstoreAddr, ct);
+        var storeConfirms = await ReportConfirmationsAsync(blockstoreAddr, ct);
 
         var vms = _vmManager.GetRunningVms()
             .Where(v => // Replication-only enrolment: a VM with nothing to
@@ -196,7 +197,7 @@ public class LazysyncDaemon : BackgroundService
             if (ct.IsCancellationRequested) break;
             using var round = _vmManager.BeginCopyRound(vm.VmId, ct);
             if (round == null) continue;
-            try { await SyncVmAsync(vm, blockstoreAddr, round.Token); }
+            try { await SyncVmAsync(vm, blockstoreAddr, storeConfirms, round.Token); }
             catch (Exception) when (round.Token.IsCancellationRequested)
             {
                 _logger.LogInformation(
@@ -215,16 +216,19 @@ public class LazysyncDaemon : BackgroundService
     /// node that holds a copy, which version a lost VM can be rebuilt from. The confirmations
     /// are signed by the block stores, so this node can't change them.
     /// </summary>
-    internal async Task ReportConfirmationsAsync(string blockstoreAddr, CancellationToken ct)
+    /// <returns>Whether the block store confirms copies: one of an earlier release doesn't.</returns>
+    internal async Task<bool> ReportConfirmationsAsync(string blockstoreAddr, CancellationToken ct)
     {
+        var storeConfirms = false;
         try
         {
             using var response = await _blockstoreClient.GetAsync($"{blockstoreAddr}/confirmations", ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogDebug("The block store has no confirmations: HTTP {Status}", (int)response.StatusCode);
-                return; // an earlier release
+                return false; // an earlier release
             }
+            storeConfirms = true;
 
             var confirmations = await response.Content.ReadAsByteArrayAsync(ct);
             foreach (var cid in await _orchestratorClient.ReportConfirmationsAsync(confirmations, ct))
@@ -239,13 +243,54 @@ public class LazysyncDaemon : BackgroundService
         {
             _logger.LogWarning("Confirmed copies not reported, the next round tries again: {Error}", ex.Message);
         }
+        return storeConfirms;
     }
+
+    /// <summary>
+    /// Whether other stores are still copying the last version. Only the newest version gets
+    /// copied and confirmed, so over a slow line one every few minutes would mean that none is
+    /// ever complete. A lost VM can be rebuilt from an older complete copy, but not from a
+    /// newer one with a block missing.
+    /// </summary>
+    internal async Task<bool> IsStillBeingCopiedAsync(string blockstoreAddr, string vmId, int version, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await _blockstoreClient.GetAsync($"{blockstoreAddr}/owners/{Uri.EscapeDataString(vmId)}", ct);
+            if (!response.IsSuccessStatusCode) return false;
+            var known = await response.Content.ReadFromJsonAsync<StoredVm>(ct);
+            // Another version here: the store wasn't told about the last one, only a new one helps.
+            if (known is not { Hosting: true, Cids: { Count: > 0 } blocks } || known.Version != version) return false;
+
+            if (known.Confirmation?.Statement is { } statement &&
+                JsonSerializer.Deserialize<ConfirmedCopies>(statement, WebJson)!.Version >= version)
+                return false;
+
+            // A version of which this store lost a block may never be completed.
+            using var has = await _blockstoreClient.PostAsJsonAsync($"{blockstoreAddr}/blocks/has", new { cids = blocks }, ct);
+            has.EnsureSuccessStatusCode();
+            var held = await has.Content.ReadFromJsonAsync<HeldBlocks>(ct);
+            return held!.Present.ToHashSet().IsSupersetOf(blocks);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("VM {VmId}: the block store didn't say how far the copies are: {Error}", vmId, ex.Message);
+            return false;
+        }
+    }
+
+    // What this needs of the block store's answers.
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+    private record StoredVm(bool Hosting, int Version, List<string>? Cids, SignedCopies? Confirmation);
+    private record SignedCopies(byte[] Statement);
+    private record ConfirmedCopies(int Version);
+    private record HeldBlocks(List<string> Present);
 
     // ═══════════════════════════════════════════════════════════════════════
     // Per-VM sync
     // ═══════════════════════════════════════════════════════════════════════
 
-    private async Task SyncVmAsync(VmInstance vm, string blockstoreAddr, CancellationToken ct)
+    private async Task SyncVmAsync(VmInstance vm, string blockstoreAddr, bool storeConfirms, CancellationToken ct)
     {
         var diskPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId, "disk.qcow2");
         if (!File.Exists(diskPath))
@@ -266,6 +311,14 @@ public class LazysyncDaemon : BackgroundService
         // An agent that was killed in the middle of a round left the VM on its overlay.
         if (await MergeBackAsync(vm.VmId, diskPath) is { } leftover)
             _logger.LogWarning("VM {VmId}: merged {Overlay}, left by an interrupted round", vm.VmId, leftover);
+
+        // Version 0: none was sent yet, or the orchestrator asked for all blocks again.
+        if (storeConfirms && state.Version > 0 && await IsStillBeingCopiedAsync(blockstoreAddr, vm.VmId, state.Version, ct))
+        {
+            _logger.LogInformation(
+                "VM {VmId}: v{Version} is still being copied, no new version this round", vm.VmId, state.Version);
+            return;
+        }
 
         string? newOverlayNode = null;
         var overlayMerged = false;
