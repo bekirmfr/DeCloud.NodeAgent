@@ -53,7 +53,11 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
         _repository = new VmRepository(Path.Combine(_storage, "vms.db"), NullLogger.Instance);
         _manager = new LibvirtVmManager(
             _commands.Object, Mock.Of<IImageManager>(), Mock.Of<ICloudInitCleaner>(),
-            Options.Create(new LibvirtVmManagerOptions { VmStoragePath = _storage }),
+            Options.Create(new LibvirtVmManagerOptions
+            {
+                VmStoragePath = _storage,
+                ImageCachePath = Path.Combine(_storage, "images"),
+            }),
             _repository, Mock.Of<IUserWireGuardManager>(), Mock.Of<INodeStateService>(),
             Mock.Of<IObligationStateService>(),
             new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
