@@ -441,6 +441,26 @@ public class CommandProcessorService : BackgroundService
         }
 
         // ========================================
+        // ROOM CHECK
+        // ========================================
+        // Customer VMs only: system VMs are this node's duty, however full it is.
+        if (vmSpec.Category is not VmCategory.System)
+        {
+            var memory = await _resourceDiscovery.GetMemoryInfoAsync(ct);
+            var refusal = VmRoomCheck.Refuse(
+                freeMemory: memory.AvailableBytes,
+                freeDisk: _resourceDiscovery.GetFreeDiskBytes(_libvirtOptions.VmStoragePath),
+                vmMemory: vmSpec.MemoryBytes,
+                vmDisk: vmSpec.DiskBytes,
+                memoryMargin: (_nodeState.SchedulingConfig?.MinFreeMemoryMb ?? 256) * 1024 * 1024);
+            if (refusal != null)
+            {
+                _logger.LogWarning("Refusing VM {VmId}: {Reason}", vmId, refusal);
+                throw new InvalidOperationException($"{VmRoomCheck.ErrorCode}: {refusal}");
+            }
+        }
+
+        // ========================================
         // GPU MODE VALIDATION
         // ========================================
         // GpuMode is a scheduling parameter set by the orchestrator:
@@ -566,9 +586,9 @@ public class CommandProcessorService : BackgroundService
                 "{VmRole} VM {VmId} creation failed: {Error}",
                 vmSpec.Role.ToString(), vmId, result.ErrorMessage);
 
-            // Notify orchestrator of failure
-            //await _orchestratorClient.NotifyVmStatusAsync(vmId, VmState.Failed, ct);
-            return false;
+            // Throw so that the ack carries the reason (as StartVm does below).
+            throw new InvalidOperationException(
+                $"{result.ErrorCode ?? "CREATE_FAILED"}: {result.ErrorMessage ?? "create failed"}");
         }
     }
 
