@@ -361,9 +361,9 @@ function renderHardware() {
     // Compute VM-spec-based usage from S.vms (same data source as heartbeat).
     // This matches what the orchestrator sees in UsedResources.
     const allVms = (S.vms ?? []).filter(v =>
-        v.state !== 9 &&   // Deleted
-        v.state !== 7 &&   // Stopped (resources not in use)
-        v.state !== 8);    // Deleting
+        v.status !== 9 &&   // Deleted
+        v.status !== 7 &&   // Stopped (resources not in use)
+        v.status !== 8);    // Deleting
     const vmUsedPts = allVms.reduce((s, v) =>
         s + ((v.spec?.computePointCost ?? v.computePointCost) || 0), 0);
     const vmUsedMem = allVms.reduce((s, v) =>
@@ -608,7 +608,7 @@ async function fetchAndRenderDatabase() {
 
 function stateBadgeStr(s) {
     const cls = s === 'Running' ? 'state-running'
-        : s === 'Failed' || s === 'NotFound' ? 'state-error'
+        : s === 'Error' ? 'state-error'
             : s === 'Stopped' || s === 'Deleted' ? 'state-stopped'
                 : 'state-other';
     return `<span class="state-badge ${cls}">${esc(s)}</span>`;
@@ -1472,12 +1472,12 @@ function vmStateName(state) {
 function stateBadge(state, vmId) {
     const name = vmStateName(state);
     const cls = name === 'Running' ? 'state-running'
-        : name === 'Failed' || name === 'NotFound' ? 'state-error'
+        : name === 'Error' ? 'state-error'
             : name === 'Stopped' || name === 'Deleted' ? 'state-stopped'
                 : 'state-other';
 
-    // Show download progress for VMs in Creating state
-    if (name === 'Creating' && vmId) {
+    // Show download progress for VMs in Provisioning state
+    if (name === 'Provisioning' && vmId) {
         const dl = (S.downloads ?? []).find(d => d.vmId === vmId);
         if (dl && dl.totalBytes > 0) {
             const mb = (dl.downloadedBytes / 1024 / 1024).toFixed(0);

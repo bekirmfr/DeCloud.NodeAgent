@@ -26,6 +26,7 @@ from config import cfg
 from screens._base import BaseScreen
 from theme import COLOR, DOT_FILLED, DOT_OPEN, DASH
 from util.format import fmt_bytes, fmt_duration, fmt_age, truncate
+from widgets.badges import vm_status_name
 
 
 # ── Status styling ────────────────────────────────────────────────────────
@@ -87,17 +88,19 @@ def _render_state_data(data: dict[str, Any] | None) -> Text:
 def _render_vm_details(vm: dict[str, Any]) -> Text:
     """Render the related VM's details as key-value lines."""
     out = Text()
+    spec = vm.get("spec") or {}
+    usage = vm.get("currentUsage") or {}
     rows: list[tuple[str, str]] = [
         ("ID",        vm.get("vmId") or DASH),
-        ("State",     vm.get("state") or DASH),
-        ("Type",      vm.get("vmRole") or DASH),
-        ("IP",        vm.get("ipAddress") or DASH),
-        ("vCPU",      str(vm.get("virtualCpuCores", DASH))),
-        ("RAM",       fmt_bytes(vm.get("memoryBytes"))),
-        ("Disk",      fmt_bytes(vm.get("diskBytes"))),
-        ("CPU usage",  f'{vm.get("virtualCpuUsagePercent", 0):.1f}%'),
+        ("Status",    vm_status_name(vm.get("status"))),
+        ("Type",      spec.get("role") or DASH),
+        ("IP",        spec.get("ipAddress") or DASH),
+        ("vCPU",      str(spec.get("virtualCpuCores", DASH))),
+        ("RAM",       fmt_bytes(spec.get("memoryBytes"))),
+        ("Disk",      fmt_bytes(spec.get("diskBytes"))),
+        ("CPU usage",  f'{usage.get("cpuPercent", 0):.1f}%'),
         ("VNC port",  str(vm.get("vncPort") or DASH)),
-        ("MAC",       vm.get("macAddress") or DASH),
+        ("MAC",       spec.get("macAddress") or DASH),
         ("Started",   fmt_age(None)  # filled below
                       if not vm.get("startedAt") else
                       str(vm.get("startedAt", DASH))),
