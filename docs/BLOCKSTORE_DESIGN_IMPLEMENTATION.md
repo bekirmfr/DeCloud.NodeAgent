@@ -1922,8 +1922,9 @@ private List<string> GetInvalidVmsForNode(string nodeId, List<string> reportedRu
     `DataStore.DeleteManifestAsync(vmId)` to remove the MongoDB manifest record and
     publishes `decloud/blockstore/vm-deleted` via GossipSub — all remote blockstore nodes
     evict the VM's blocks on receipt.
-    NodeAgent hook: none. `LibvirtVmManager.DeleteVmAsync` leaves the blocks alone: a node also
-    deletes its VM after that moved to another node, and then its blocks are a copy of it.
+    NodeAgent hook: `LibvirtVmManager.DeleteVmAsync` calls `DELETE /owners/{vmId}` only for a VM
+    without copies. It leaves the blocks of others alone: a node also deletes its VM after that
+    moved to another node, and then its blocks are a copy of it.
     `LazysyncDaemon` appends `?owner={vmId}` to every `POST /blocks` call.
     Files: `blockstore-node main.go` (`handleOwnerOps`, `deleteOwnerBlocks`, owner append
     in `handleBlocks`), `LazysyncDaemon.cs`, `LibvirtVmManager.cs`,
@@ -1942,7 +1943,7 @@ private List<string> GetInvalidVmsForNode(string nodeId, List<string> reportedRu
       `ActiveVm` in the heartbeat against `vm.NodeId` and returns mismatches as `invalidVmIds`.
       `OrchestratorClient.cs` processes the list and calls `DeleteVmAsync` for each.
     - `LibvirtVmManager.DeleteVmAsync` handles full teardown: virsh destroy → undefine →
-      directory cleanup. The VM's blocks stay with the node's block store.
+      directory cleanup. The blocks of a VM with copies stay with the node's block store.
     Both paths are active every heartbeat cycle (~30–60 s). Zombie lifetime ≤ one heartbeat
     interval after node reconnection.
 
