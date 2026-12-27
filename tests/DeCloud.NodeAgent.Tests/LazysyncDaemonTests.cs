@@ -193,7 +193,7 @@ public class LazysyncDaemonTests
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             FrozenDiskTests.Run("qemu-img", "create", "-f", "qcow2", path, "4M");
             FrozenDiskTests.Run("qemu-io", "-c", "write -P 5 0 1M", path);
-            var orchestrator = new Mock<IOrchestratorClient>();
+            var orchestrator = Orchestrator(() => 0);
             var store = new RecordingStore();
             var daemon = Daemon(orchestrator.Object, new HttpClient(store), folder);
             var vm = new VmInstance { VmId = "vm", Status = VmStatus.Stopped, Spec = new VmSpec { ReplicationFactor = 0 } };
@@ -214,6 +214,42 @@ public class LazysyncDaemonTests
             await daemon.SyncStoppedVmAsync(vm, "http://store", default);
             Assert.Equal(3, vm.StoppedVersion);
             Assert.Equal(2, store.Blocks);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    /// <summary>
+    /// The first version on a new node starts at 1. If its report is lost, the orchestrator must
+    /// not take it for one that it had long before: the VM would be built from an old disk.
+    /// </summary>
+    [Fact]
+    public async Task ReportThatWasLost_IsRepeatedBeforeTheVersionCounts()
+    {
+        var folder = Directory.CreateTempSubdirectory("lazysync-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "vm", "disk.qcow2");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            FrozenDiskTests.Run("qemu-img", "create", "-f", "qcow2", path, "4M");
+            FrozenDiskTests.Run("qemu-io", "-c", "write -P 5 0 1M", path);
+            int? holds = null; // can't be reached
+            var orchestrator = Orchestrator(() => holds);
+            var store = new RecordingStore { TakesLists = true };
+            var daemon = Daemon(orchestrator.Object, new HttpClient(store), folder);
+            var vm = new VmInstance { VmId = "vm", Status = VmStatus.Stopped, Spec = new VmSpec { ReplicationFactor = 1 } };
+
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            Assert.Null(vm.StoppedVersion);
+
+            holds = 1040;
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            Assert.Equal(1041, vm.StoppedVersion);
+            Assert.Equal([(1, 1), (1041, 1)], store.Lists);
+
+            _reported.Clear();
+            await daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            Assert.Empty(_reported);
         }
         finally { Directory.Delete(folder, recursive: true); }
     }
@@ -240,6 +276,15 @@ public class LazysyncDaemonTests
     /// <param name="orchestratorHolds">Null: the call fails.</param>
     private async Task<LazysyncState> ReportAsync(LazysyncState state, int? orchestratorHolds)
     {
+        _confirmed = await Daemon(Orchestrator(() => orchestratorHolds).Object, new HttpClient()).RegisterVersionAsync(
+            "vm", state, "root", new() { "cid" }, isSeeding: false, replicationFactor: 1, default);
+        return state;
+    }
+
+    /// <param name="holds">The version it has before it hears of others. Null: the call fails.</param>
+    private Mock<IOrchestratorClient> Orchestrator(Func<int?> holds)
+    {
+        var newest = 0;
         var orchestrator = new Mock<IOrchestratorClient>();
         orchestrator
             .Setup(o => o.RegisterManifestAsync(
@@ -250,13 +295,11 @@ public class LazysyncDaemonTests
                 Dictionary<long, string>? _, CancellationToken _) =>
             {
                 _reported.Add(version);
-                if (orchestratorHolds is { } held) orchestratorHolds = Math.Max(held, version);
-                return orchestratorHolds is { } v ? new ManifestReceipt(v, ConfirmedVersion: 33) : null;
+                if (holds() is not { } held) return null;
+                newest = Math.Max(newest, Math.Max(held, version));
+                return new ManifestReceipt(newest, ConfirmedVersion: 33);
             });
-
-        _confirmed = await Daemon(orchestrator.Object, new HttpClient()).RegisterVersionAsync(
-            "vm", state, "root", new() { "cid" }, isSeeding: false, replicationFactor: 1, default);
-        return state;
+        return orchestrator;
     }
 
     private static LazysyncDaemon Daemon(IOrchestratorClient orchestrator, HttpClient blockStore, string storage = "") => new(
