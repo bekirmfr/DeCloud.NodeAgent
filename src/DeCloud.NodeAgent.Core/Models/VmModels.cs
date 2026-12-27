@@ -179,6 +179,11 @@ public class VmInstance
     /// While true the VM manager refuses to start/restart this VM.
     /// </summary>
     public bool ComplianceHold { get; set; }
+    /// <summary>
+    /// The version that has the disk of this VM as it is now that the VM is shut down. Only
+    /// made for a VM that is moving to another node. Not persisted: LazysyncDaemon knows it.
+    /// </summary>
+    public int? StoppedVersion { get; set; }
     public VmSpec Spec { get; set; } = new();
 
     /// <summary>

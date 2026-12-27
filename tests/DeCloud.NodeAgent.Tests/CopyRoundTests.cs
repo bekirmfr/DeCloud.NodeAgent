@@ -90,6 +90,25 @@ public sealed class CopyRoundTests : IAsyncLifetime
         Assert.Contains($"shutdown {VmId}", _run);
     }
 
+    /// <summary>The disk of a VM that is shut down is read where it is.</summary>
+    [Fact]
+    public async Task Start_EndsTheRoundOfAStoppedVmFirst()
+    {
+        Assert.Null(_manager.BeginCopyRound(VmId, default, stopped: true)); // it runs
+        await _manager.StopVmAsync(VmId, force: true);
+        var round = _manager.BeginCopyRound(VmId, default, stopped: true)!;
+
+        var start = _manager.StartVmAsync(VmId);
+
+        Assert.True(round.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)));
+        await Task.Delay(100);
+        Assert.False(start.IsCompleted);
+        Assert.DoesNotContain($"start {VmId}", _run);
+        round.Dispose();
+        Assert.True((await start.WaitAsync(TimeSpan.FromSeconds(10))).Success);
+        Assert.Null(_manager.BeginCopyRound(VmId, default, stopped: true));
+    }
+
     [Fact]
     public async Task ForcedStop_DoesNotWait()
     {
