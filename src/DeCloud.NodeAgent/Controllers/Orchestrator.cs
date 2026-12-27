@@ -1,4 +1,5 @@
-﻿using DeCloud.NodeAgent.Core.Interfaces;
+﻿using DeCloud.NodeAgent.Infrastructure.Services;
+using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.Shared.Contracts;
@@ -94,7 +95,15 @@ public class OrchestratorController : ControllerBase
     [HttpPost("evaluate")]
     public async Task<ActionResult<EvaluateNodeResponse>> RequestEvaluate(CancellationToken ct)
     {
-        var evaluation = await _orchestratorClient.EvaluateNodeAsync(ct);
+        EvaluateNodeResponse? evaluation;
+        try
+        {
+            evaluation = await _orchestratorClient.EvaluateNodeAsync(ct);
+        }
+        catch (BenchmarkFailedException ex)
+        {
+            return StatusCode(500, ex.Message);
+        }
 
         if (evaluation == null)
         {

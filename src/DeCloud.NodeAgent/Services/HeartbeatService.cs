@@ -109,6 +109,8 @@ public class HeartbeatService : BackgroundService
             // Get current resource snapshot
             var snapshot = await _resourceDiscovery.GetCurrentSnapshotAsync(ct);
 
+            LogPressure(snapshot);
+
             // Get all active VMs with detailed information. Note the time first:
             // a VM created after this read is missing from this heartbeat, and the
             // orchestrator uses VmsListedAt to avoid treating it as gone.
@@ -293,6 +295,27 @@ public class HeartbeatService : BackgroundService
         {
             _logger.LogError(ex, "Error sending heartbeat");
         }
+    }
+
+    private DateTime _pressureLoggedAt;
+
+    /// <summary>
+    /// Every minute the host's waiting times go to the log, if programs had to wait at
+    /// all: the numbers from which a limit for new VMs can be chosen later.
+    /// </summary>
+    private void LogPressure(ResourceSnapshot snapshot)
+    {
+        if (snapshot.Pressure is not { } p || DateTime.UtcNow - _pressureLoggedAt < TimeSpan.FromMinutes(1))
+            return;
+        if (Math.Max(p.CpuSome, Math.Max(p.MemorySome, p.IoSome)) < 1)
+            return;
+
+        _pressureLoggedAt = DateTime.UtcNow;
+        _logger.LogInformation(
+            "Host pressure, % of the last minute spent waiting: CPU {Cpu}, memory {MemorySome} (all programs {MemoryFull}), " +
+            "disk {IoSome} (all programs {IoFull}); free memory {FreeMb} MB",
+            p.CpuSome, p.MemorySome, p.MemoryFull, p.IoSome, p.IoFull,
+            snapshot.HostFreeMemoryBytes / (1024 * 1024));
     }
 
     /// <summary>

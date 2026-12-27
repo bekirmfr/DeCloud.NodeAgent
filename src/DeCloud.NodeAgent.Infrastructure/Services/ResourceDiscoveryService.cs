@@ -283,15 +283,15 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "CPU benchmark failed, using default score of 1000");
-                info.BenchmarkScore = 1000; // Fallback to baseline
-                _cachedBenchmarkScore = 1000;
+                // No made-up score: 0 means "not measured", and an evaluation refuses it.
+                _logger.LogError(ex, "CPU benchmark failed; this node has no new score");
+                info.BenchmarkScore = 0;
             }
         }
         else
         {
             // Use cached benchmark score
-            info.BenchmarkScore = _cachedBenchmarkScore ?? 1000;
+            info.BenchmarkScore = _cachedBenchmarkScore ?? 0;
         }
 
         return info;
@@ -402,15 +402,15 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "CPU benchmark failed, using default score of 1000");
-                info.BenchmarkScore = 1000; // Fallback to baseline
-                _cachedBenchmarkScore = 1000;
+                // No made-up score: 0 means "not measured", and an evaluation refuses it.
+                _logger.LogError(ex, "CPU benchmark failed; this node has no new score");
+                info.BenchmarkScore = 0;
             }
         }
         else
         {
             // Use cached benchmark score
-            info.BenchmarkScore = _cachedBenchmarkScore ?? 1000;
+            info.BenchmarkScore = _cachedBenchmarkScore ?? 0;
         }
 
         return info;
@@ -561,6 +561,8 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
             ? await GetStorageInfoWindowsAsync(ct)
             : await GetStorageInfoLinuxAsync(ct);
     }
+
+    public long GetFreeDiskBytes(string path) => new DriveInfo(path).AvailableFreeSpace;
 
     private async Task<List<StorageInfo>> GetStorageInfoWindowsAsync(CancellationToken ct)
     {
@@ -1188,6 +1190,8 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
             TotalMemoryBytes = memory.TotalBytes,
             AllocatedMemoryBytes = allocatedMemory,
             UsedMemoryBytes = memory.UsedBytes,
+            HostFreeMemoryBytes = memory.TotalBytes > 0 ? memory.AvailableBytes : null,
+            Pressure = HostPressureReader.Read(),
 
             TotalStorageBytes = totalStorageBytes,
             AllocatedStorageBytes = allocatedStorageBytes ?? 0L,

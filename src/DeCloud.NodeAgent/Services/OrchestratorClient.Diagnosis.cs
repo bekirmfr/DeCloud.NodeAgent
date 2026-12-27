@@ -7,6 +7,7 @@
 // OrchestratorClient.cs or keep as a separate partial class file.
 // =====================================================================
 
+using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Core.Models.State;
@@ -339,6 +340,12 @@ public partial class OrchestratorClient
         {
             var inventory = await _resourceDiscovery.DiscoverAllAsync(ct);
 
+            // Never send a score that wasn't measured: the old one stays in force.
+            if (inventory.Cpu.BenchmarkScore <= 0)
+                throw new BenchmarkFailedException(
+                    "The CPU speed test did not run, so the node was not evaluated and keeps its earlier score. " +
+                    "It needs the sysbench tool; the agent's log has the exact error.");
+
             _logger.LogInformation("Requesting evaluation from orchestrator...");
 
             var response = await _httpClient.PostAsJsonAsync(
@@ -461,6 +468,10 @@ public partial class OrchestratorClient
             }
 
             return evalResponse;
+        }
+        catch (BenchmarkFailedException)
+        {
+            throw;
         }
         catch (HttpRequestException ex)
         {

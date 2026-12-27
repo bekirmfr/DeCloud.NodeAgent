@@ -129,6 +129,10 @@ public class ResourceSnapshot
     public long AllocatedMemoryBytes { get; set; }
     public long UsedMemoryBytes { get; set; }
     public long AvailableMemoryBytes => Math.Max(0, AllocatedMemoryBytes - UsedMemoryBytes);
+    /// <summary>Memory really free on the host, whoever uses the rest. Null if it couldn't be read.</summary>
+    public long? HostFreeMemoryBytes { get; set; }
+    /// <summary>Waiting times for CPU, memory and disk. Null if the kernel doesn't offer them.</summary>
+    public HostPressure? Pressure { get; set; }
 
     // Storage
     public long TotalStorageBytes { get; set; }

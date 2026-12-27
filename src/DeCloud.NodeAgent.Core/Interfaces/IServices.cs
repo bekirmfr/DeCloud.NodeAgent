@@ -39,6 +39,8 @@ public interface IResourceDiscoveryService
     Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default, bool runBenchmark = true);
     Task<MemoryInfo> GetMemoryInfoAsync(CancellationToken ct = default);
     Task<List<StorageInfo>> GetStorageInfoAsync(CancellationToken ct = default);
+    /// <summary>Free bytes on the disk that holds <paramref name="path"/>.</summary>
+    long GetFreeDiskBytes(string path);
     Task<List<GpuInfo>> GetGpuInfoAsync(CancellationToken ct = default, bool forceRecheck = false);
     Task<NetworkInfo> GetNetworkInfoAsync(CancellationToken ct = default);
     Task<ResourceSnapshot> GetCurrentSnapshotAsync(CancellationToken ct = default);

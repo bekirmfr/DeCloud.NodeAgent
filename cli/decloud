@@ -2244,7 +2244,13 @@ cmd_evaluate() {
         log_info "Run '$SCRIPT_NAME allocate --show' to review resource allocation."
         log_info "Run '$SCRIPT_NAME login' to go live."
     else
-        log_error "Evaluation failed"; exit $EXIT_API_ERROR
+        log_error "Evaluation failed. The node keeps its earlier score."
+        if ! command -v sysbench >/dev/null 2>&1; then
+            log_info "The speed test needs sysbench: sudo apt-get install sysbench"
+        else
+            log_info "The reason is in the log: sudo $SCRIPT_NAME logs --journal -n 50"
+        fi
+        exit $EXIT_API_ERROR
     fi
     echo ""
 }
