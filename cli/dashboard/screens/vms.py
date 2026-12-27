@@ -26,27 +26,18 @@ from api.node_agent import NodeAgentClient
 from screens._base import BaseScreen
 from theme import COLOR
 from util.format import fmt_bytes, short_id, truncate
-from widgets.badges import vm_state_badge
+from widgets.badges import ERROR, RUNNING, SYSTEM_ROLES, vm_status_badge
 
-
-_VM_TYPES = {0:"General",1:"Compute",2:"Memory",3:"Storage",
-             4:"GPU",5:"Relay",6:"DHT",7:"Inference",8:"BlockStore"}
-_SYSTEM_TYPES = {5, 6, 8}
 
 _FILTERS = [("All", ""), ("Running", "running"),
             ("Failed", "failed"), ("System", "system"), ("Tenant", "tenant")]
 
 
-def _vm_type(t: Any) -> int | None:
-    try: return int(t)
-    except (TypeError, ValueError): return None
-
-
-def _role_chip(t: int | None) -> Text:
+def _role_chip(role: str | None) -> Text:
     """Small inline chip distinguishing system VMs from tenant VMs."""
-    if t is None:
+    if role is None:
         return Text(" ? ", style=f"{COLOR['dim']}")
-    if t in _SYSTEM_TYPES:
+    if role in SYSTEM_ROLES:
         return Text(" SYS ", style=f"black on {COLOR['info']}")
     return Text(" USR ", style=f"{COLOR['muted']}")
 
@@ -206,15 +197,15 @@ class VmsScreen(BaseScreen):
             name = (vm.get("name") or spec.get("name") or "").lower()
             if s and s not in name:
                 continue
-            t = _vm_type(spec.get("vmRole"))
-            state = vm.get("state")
-            if f == "running" and state != 3:
+            role = spec.get("role")
+            status = vm.get("status")
+            if f == "running" and status != RUNNING:
                 continue
-            if f == "failed" and state != 7:
+            if f == "failed" and status != ERROR:
                 continue
-            if f == "system" and (t is None or t not in _SYSTEM_TYPES):
+            if f == "system" and role not in SYSTEM_ROLES:
                 continue
-            if f == "tenant" and (t is None or t in _SYSTEM_TYPES):
+            if f == "tenant" and (role is None or role in SYSTEM_ROLES):
                 continue
             out.append(vm)
         return out
@@ -227,14 +218,14 @@ class VmsScreen(BaseScreen):
             spec = vm.get("spec") or {}
             vm_id = vm.get("vmId") or spec.get("id") or ""
             name = vm.get("name") or spec.get("name") or "—"
-            t_int = _vm_type(spec.get("vmRole"))
+            role = spec.get("role")
             ingress = self._ingress.get(vm_id) or spec.get("ipAddress") \
                 or vm.get("ipAddress") or "—"
             t.add_row(
-                vm_state_badge(vm.get("state")),
-                _role_chip(t_int),
+                vm_status_badge(vm.get("status")),
+                _role_chip(role),
                 truncate(name, 24),
-                _VM_TYPES.get(t_int, "—") if t_int is not None else "—",
+                role or "—",
                 str(spec.get("virtualCpuCores", "—")),
                 fmt_bytes(spec.get("memoryBytes")),
                 fmt_bytes(spec.get("diskBytes")),
@@ -243,8 +234,8 @@ class VmsScreen(BaseScreen):
             )
         # Meta line
         sysn = sum(1 for v in items
-                   if _vm_type((v.get("spec") or {}).get("vmRole")) in _SYSTEM_TYPES)
-        run = sum(1 for v in items if v.get("state") == 3)
+                   if (v.get("spec") or {}).get("role") in SYSTEM_ROLES)
+        run = sum(1 for v in items if v.get("status") == RUNNING)
         meta = (f"{len(items)} shown ({sysn} system / {len(items)-sysn} tenant) "
                 f"· {run} running")
         try:

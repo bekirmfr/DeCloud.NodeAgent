@@ -15,15 +15,16 @@ from theme import COLOR, VM_STATE_GLYPH, DOT_FILLED, DOT_OPEN
 # Map VM state name → severity class
 _VM_STATE_SEV = {
     "Running":   "ok",
-    "Starting":  "warn",
     "Pending":   "warn",
-    "Creating":  "warn",
+    "Scheduling": "warn",
+    "Provisioning": "warn",
     "Stopping":  "warn",
     "Migrating": "warn",
-    "Stopped":   "crit",
-    "Failed":    "crit",
-    "NotFound":  "crit",
+    "Stopped":   "unknown",
+    "Error":     "crit",
     "Paused":    "warn",
+    "Suspended": "warn",
+    "Deleting":  "warn",
     "Deleted":   "unknown",
 }
 
@@ -36,18 +37,16 @@ _SEV_COLOR = {
 }
 
 
-def vm_state_badge(state: int | str | None) -> Text:
-    """Render a VM state as 'GLYPH State' coloured."""
-    if state is None:
-        return Text("? Unknown", style=f"{COLOR['dim']}")
+def vm_status_name(status: int | None) -> str:
+    """Name of a VM's `status`, which /api/vms sends as a number."""
+    if status is None:
+        return "Unknown"
+    return _VM_STATUS_NAMES.get(status, f"Status {status}")
 
-    # Allow either the numeric state from /api/vms or the textual one.
-    if isinstance(state, int):
-        from theme import VM_STATE_GLYPH  # local: enum->name map below
-        name = _STATE_INT_TO_NAME.get(state, f"State{state}")
-    else:
-        name = state
 
+def vm_status_badge(status: int | None) -> Text:
+    """Render a VM status as 'GLYPH Status' coloured."""
+    name = vm_status_name(status)
     sev = _VM_STATE_SEV.get(name, "unknown")
     glyph = VM_STATE_GLYPH.get(name, "·")
     color = _SEV_COLOR[sev]
@@ -57,14 +56,17 @@ def vm_state_badge(state: int | str | None) -> Text:
     return out
 
 
-# Mirrors the canonical VmState enum on the server side.
-# 0=Pending, 1=Creating, 2=Starting, 3=Running, 4=Paused,
-# 5=Stopping, 6=Stopped, 7=Failed, 8=NotFound, 9=Deleted, 10=Migrating
-_STATE_INT_TO_NAME = {
-    0: "Pending", 1: "Creating", 2: "Starting", 3: "Running",
-    4: "Paused", 5: "Stopping", 6: "Stopped", 7: "Failed",
-    8: "NotFound", 9: "Deleted", 10: "Migrating",
+# The VmStatus enum of DeCloud.Shared.
+RUNNING = 3
+ERROR = 11
+_VM_STATUS_NAMES = {
+    0: "Pending", 1: "Scheduling", 2: "Provisioning", RUNNING: "Running",
+    4: "Paused", 5: "Suspended", 6: "Stopping", 7: "Stopped",
+    8: "Deleting", 9: "Deleted", 10: "Migrating", ERROR: "Error",
 }
+
+# The VmRole enum, which /api/vms sends by name.
+SYSTEM_ROLES = {"Relay", "Dht", "BlockStore"}
 
 
 # SystemVmObligation status → severity (for the obligations list)

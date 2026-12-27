@@ -264,6 +264,9 @@ public class CommandProcessorService : BackgroundService
             case NodeCommandType.StopVm:
                 return (await HandleStopVmAsync(command.Payload, ct), null);
 
+            case NodeCommandType.RestartVm:
+                return (await HandleRestartVmAsync(command.Payload, ct), null);
+
             case NodeCommandType.DeleteVm:
                 return (await HandleDeleteVmAsync(command.Payload, ct), null);
 
@@ -710,6 +713,27 @@ public class CommandProcessorService : BackgroundService
             _logger.LogError(ex, "ScanVm: failed for VM {VmId}", vmId ?? "(unknown)");
             return (false, JsonSerializer.Serialize(new { error = ex.Message }, JsonOptions.Wire));
         }
+    }
+
+    /// <summary>
+    /// Asks the guest to reboot. The VM is never off, so unlike a stop this releases
+    /// neither its GPU nor its GPU proxy token.
+    /// </summary>
+    private async Task<bool> HandleRestartVmAsync(string payload, CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(payload);
+        var vmId = GetStringProperty(doc.RootElement, "VmId", "vmId");
+        if (string.IsNullOrEmpty(vmId)) return false;
+
+        var manager = await ResolveManagerForVmAsync(vmId, ct);
+        var result = await manager.RestartVmAsync(vmId, force: false, ct);
+        if (!result.Success)
+        {
+            // As in HandleStartVmAsync: the ack then carries the reason.
+            throw new InvalidOperationException(
+                $"{result.ErrorCode ?? "RESTART_FAILED"}: {result.ErrorMessage ?? "restart failed"}");
+        }
+        return true;
     }
 
     private async Task<bool> HandleStopVmAsync(string payload, CancellationToken ct)

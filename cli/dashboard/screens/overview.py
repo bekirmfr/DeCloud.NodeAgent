@@ -50,7 +50,7 @@ from util.history import Ring
 from widgets.card import Card
 from widgets.gauge import Gauge
 from widgets.statpill import status_text
-from widgets.badges import vm_state_badge, obligation_badge
+from widgets.badges import ERROR, RUNNING, vm_status_badge, obligation_badge
 
 
 # Interface bytes → MB/s sparkline
@@ -350,15 +350,14 @@ class OverviewScreen(BaseScreen):
             return
         # Order: running first, then by name.
         def sort_key(v: dict) -> tuple:
-            state = v.get("state")
-            return (0 if state == 3 else 1, (v.get("name") or "").lower())
+            return (0 if v.get("status") == RUNNING else 1, (v.get("name") or "").lower())
         vms_sorted = sorted(vms, key=sort_key)
         for vm in vms_sorted[:8]:  # keep concise on Overview
             spec = vm.get("spec") or {}
             t.add_row(
-                vm_state_badge(vm.get("state")),
+                vm_status_badge(vm.get("status")),
                 truncate(vm.get("name") or spec.get("name") or "—", 24),
-                _vm_type_name(spec.get("vmRole")),
+                spec.get("role") or "—",
                 str(spec.get("virtualCpuCores", "—")),
                 fmt_bytes(spec.get("memoryBytes")),
                 spec.get("ipAddress") or vm.get("ipAddress") or "—",
@@ -391,7 +390,7 @@ class OverviewScreen(BaseScreen):
             self.query_one("#earn-30d", Static).update(
                 Text(f"${float(balance.get('earned30d', 0)):.2f}",
                      style=f"bold {COLOR['info']}"))
-            running = sum(1 for v in (vms or []) if v.get("state") == 3) \
+            running = sum(1 for v in (vms or []) if v.get("status") == RUNNING) \
                 if isinstance(vms, list) else 0
             self.query_one("#earn-vms", Static).update(
                 Text(str(running), style=f"bold {COLOR['info']}"))
@@ -480,8 +479,8 @@ class OverviewScreen(BaseScreen):
                                  severity=severity(sp))
             # VMs / errors
             if isinstance(vms, list):
-                running = sum(1 for v in vms if v.get("state") == 3)
-                failed  = sum(1 for v in vms if v.get("state") == 7)
+                running = sum(1 for v in vms if v.get("status") == RUNNING)
+                failed  = sum(1 for v in vms if v.get("status") == ERROR)
                 strip.set_metric("vms",  "VMs",  f"{running}/{len(vms)}",
                                  severity="ok" if failed == 0 else "warn")
                 strip.set_metric("err",  "ERR",  str(failed),
@@ -491,17 +490,6 @@ class OverviewScreen(BaseScreen):
 
 
 # ─── Pure helpers ───────────────────────────────────────────────────────
-
-_VM_TYPES = {0:"General",1:"Compute",2:"Memory",3:"Storage",
-             4:"GPU",5:"Relay",6:"DHT",7:"Inference",8:"BlockStore"}
-
-
-def _vm_type_name(t: Any) -> str:
-    try:
-        return _VM_TYPES.get(int(t), "—")
-    except (TypeError, ValueError):
-        return "—"
-
 
 def _role_name(role: Any) -> str:
     try:

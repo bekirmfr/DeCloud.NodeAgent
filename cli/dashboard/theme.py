@@ -66,14 +66,16 @@ DASH       = "—"
 # VM state glyphs
 VM_STATE_GLYPH = {
     "Running":   "▶",
-    "Starting":  "◐",
     "Pending":   "◌",
-    "Creating":  "◐",
+    "Scheduling": "◌",
+    "Provisioning": "◐",
     "Stopping":  "◑",
     "Stopped":   "■",
     "Paused":    "‖",
-    "Failed":    "✗",
-    "NotFound":  "?",
+    "Suspended": "‖",
+    "Error":     "✗",
+    "Unknown":   "?",
+    "Deleting":  "◑",
     "Deleted":   "·",
     "Migrating": "↔",
 }

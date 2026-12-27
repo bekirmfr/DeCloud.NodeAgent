@@ -3458,8 +3458,8 @@ public class LibvirtVmManager : IVmManager
                 <console type='pty'>
                   <target type='serial' port='0'/>
                 </console>
-                <graphics type='vnc' port='{vncPort}' autoport='no' listen='0.0.0.0'>
-                  <listen type='address' address='0.0.0.0'/>
+                <graphics type='vnc' port='{vncPort}' autoport='no' listen='127.0.0.1'>
+                  <listen type='address' address='127.0.0.1'/>
                 </graphics>
                 <video>
                   <model type='qxl' ram='65536' vram='65536' vgamem='16384' heads='1'/>
