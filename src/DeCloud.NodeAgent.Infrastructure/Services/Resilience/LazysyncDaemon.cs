@@ -343,6 +343,7 @@ public class LazysyncDaemon : BackgroundService
         }
 
         var state = await LoadStateAsync(vm.VmId);
+        await ReportAgainAsync(vm, state, blockstoreAddr, ct);
         if (onlyFirst && state.Version > 0) return;
 
         // Use VM's storage directory. NodeAgent pre-creates the file here;
@@ -471,6 +472,7 @@ public class LazysyncDaemon : BackgroundService
     {
         var diskPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId, "disk.qcow2");
         var state = await LoadStateAsync(vm.VmId);
+        await ReportAgainAsync(vm, state, blockstoreAddr, ct);
         var written = File.GetLastWriteTimeUtc(diskPath);
         if (state.StoppedDiskWrittenAt != written)
         {
@@ -479,7 +481,25 @@ public class LazysyncDaemon : BackgroundService
             state.StoppedDiskWrittenAt = written;
             await SaveStateAsync(vm.VmId, state);
         }
-        vm.StoppedVersion = state.Version;
+        // Until the orchestrator knows it, its number can still change.
+        if (state.Reported) vm.StoppedVersion = state.Version;
+    }
+
+    /// <summary>
+    /// Repeats a report that didn't reach the orchestrator. The next version may be long in
+    /// coming, as it waits for the copies of this one, and the orchestrator can't follow those
+    /// or let the VM move on from a version that it never heard of.
+    /// </summary>
+    internal async Task ReportAgainAsync(VmInstance vm, LazysyncState state, string blockstoreAddr, CancellationToken ct)
+    {
+        if (state.Version == 0 || state.Reported) return;
+
+        var rootCid = ComputeRootCid(state.Chunks);
+        var confirmedVersion = await RegisterVersionAsync(
+            vm.VmId, state, rootCid, changedCids: [], // the whole list goes with it anyway
+            isSeeding: false, vm.Spec.ReplicationFactor, ct);
+        if (state.Reported) // maybe under another number, which the block store has to know too
+            await KeepVersionAsync(vm, state, new NewVersion(rootCid, confirmedVersion, 0, 0), blockstoreAddr);
     }
 
     private record NewVersion(string RootCid, int? Confirmed, int Changed, int Zeroed);
@@ -633,6 +653,7 @@ public class LazysyncDaemon : BackgroundService
             state.Version = receipt.Version + 1;
             receipt = await Report();
         }
+        state.Reported = receipt != null;
         return receipt?.ConfirmedVersion;
     }
 
@@ -960,6 +981,9 @@ public class LazysyncState
 {
     /// <summary>Monotonically increasing version. Matches ManifestRecord.Version on orchestrator.</summary>
     public int Version { get; set; } = 0;
+
+    /// <summary>Whether the orchestrator has this version.</summary>
+    public bool Reported { get; set; }
 
     /// <summary>Total disk bytes in the last sync (for billing estimate).</summary>
     public long TotalBytes { get; set; }

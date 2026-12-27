@@ -145,22 +145,15 @@ public sealed class DataDiskTests : IDisposable
     }
 
     /// <summary>
-    /// The store refuses to delete a VM's blocks without the key of its node.
+    /// A node also deletes its VM after that moved to another one. The blocks are a copy of it
+    /// then, so what becomes of them is for the store to say.
     /// </summary>
     [Fact]
-    public async Task DeletingAVm_ShowsTheStoreTheKeyOfThisNode()
+    public async Task DeletingAVm_LeavesItsBlocksToTheStore()
     {
-        _obligations.Setup(o => o.GetStateJsonAsync("blockstore", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(JsonSerializer.Serialize(new BlockStoreObligationState { AuthToken = "key" }, JsonOptions.Wire));
         using var store = new HttpListener { Prefixes = { "http://127.0.0.1:5090/" } };
         store.Start();
-        var asked = Task.Run(async () =>
-        {
-            var call = await store.GetContextAsync();
-            call.Response.StatusCode = 204;
-            call.Response.Close();
-            return $"{call.Request.HttpMethod} {call.Request.Url!.AbsolutePath} {call.Request.Headers["Authorization"]}";
-        });
+        var asked = store.GetContextAsync();
         var storeVm = await CreateAsync(BlockStoreSpec());
         var running = (await _manager.GetVmAsync(storeVm))!;
         running.Spec.IpAddress = "127.0.0.1";
@@ -169,7 +162,7 @@ public sealed class DataDiskTests : IDisposable
 
         Assert.True((await _manager.DeleteVmAsync(customer)).Success);
 
-        Assert.Equal($"DELETE /owners/{customer} Bearer key", await asked.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(asked.IsCompleted); // DeleteVmAsync would have waited for the answer
     }
 
     /// <summary>
