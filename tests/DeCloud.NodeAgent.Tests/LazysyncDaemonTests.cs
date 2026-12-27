@@ -92,7 +92,7 @@ public class LazysyncDaemonTests
             // At the last sync the first three blocks had content, the fourth never did.
             var state = new LazysyncState { Chunks = new() { [0] = "old", [1 << 20] = "old", [2 << 20] = "old" } };
 
-            var (changed, zeroed, totalBytes) = await LazysyncDaemon.ScanChunksAsync(disk, state, default);
+            var (changed, zeroed, totalBytes) = await LazysyncDaemon.ScanChunksAsync(disk, state, lost: ["old"], default);
 
             Assert.Equal(0, Assert.Single(changed).Offset);
             Assert.Equal(new long[] { 1 << 20, 2 << 20 }, zeroed);
@@ -254,15 +254,66 @@ public class LazysyncDaemonTests
         finally { Directory.Delete(folder, recursive: true); }
     }
 
+    /// <summary>
+    /// A block that the store lost is on no other node either, if it was lost early enough. The
+    /// disk still has it, and only this node can send it again.
+    /// </summary>
+    [Fact]
+    public async Task LostBlock_IsSentAgain()
+    {
+        var folder = Directory.CreateTempSubdirectory("lazysync-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "vm", "disk.qcow2");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            FrozenDiskTests.Run("qemu-img", "create", "-f", "qcow2", path, "4M");
+            FrozenDiskTests.Run("qemu-io", "-c", "write -P 5 0 1M", "-c", "write -P 6 1M 1M", path);
+            var store = new RecordingStore { TakesLists = true };
+            var daemon = Daemon(Orchestrator(() => 0).Object, new HttpClient(store), folder);
+            var vm = new VmInstance { VmId = "vm", Status = VmStatus.Stopped, Spec = new VmSpec { ReplicationFactor = 1 } };
+            var minutes = 0;
+            Task NextRound()
+            {
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(++minutes));
+                return daemon.SyncStoppedVmAsync(vm, "http://store", default);
+            }
+
+            await NextRound();
+            await NextRound();
+            Assert.Equal(2, store.Blocks); // the store has everything: nothing is sent twice
+
+            var lost = store.Held.First();
+            store.Held.Remove(lost);
+            await NextRound();
+            Assert.Equal(3, store.Blocks);
+            Assert.Contains(lost, store.Held);
+
+            store.Held.Remove(lost);
+            store.SaysWhatItHas = false;
+            await Assert.ThrowsAsync<HttpRequestException>(NextRound);
+            Assert.Equal([1, 2, 3], _reported); // no version that may be incomplete
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     private class RecordingStore : HttpMessageHandler
     {
         public bool TakesLists;
+        public bool SaysWhatItHas = true;
         public int Blocks;
+        public readonly HashSet<string> Held = [];
         public readonly List<(int Version, int Copies)> Lists = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (request.RequestUri!.AbsolutePath == "/blocks") Blocks++;
+            if (request.RequestUri!.AbsolutePath == "/blocks")
+            {
+                Blocks++;
+                Held.Add(System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["cid"]!);
+            }
+            else if (request.RequestUri.AbsolutePath == "/blocks/has")
+                return new HttpResponseMessage(SaysWhatItHas ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable)
+                    { Content = new StringContent(JsonSerializer.Serialize(new { present = Held })) };
             else
             {
                 var list = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement;
