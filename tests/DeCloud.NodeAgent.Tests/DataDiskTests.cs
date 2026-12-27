@@ -146,23 +146,39 @@ public sealed class DataDiskTests : IDisposable
 
     /// <summary>
     /// A node also deletes its VM after that moved to another one. The blocks are a copy of it
-    /// then, so what becomes of them is for the store to say.
+    /// then, so what becomes of them is for the store to say. Of a VM without copies nothing
+    /// stays; the store refuses to delete blocks without the key of its node.
     /// </summary>
-    [Fact]
-    public async Task DeletingAVm_LeavesItsBlocksToTheStore()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task DeletingAVm_DeletesItsBlocks_OnlyIfItHasNoCopies(int copies)
     {
+        _obligations.Setup(o => o.GetStateJsonAsync("blockstore", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(JsonSerializer.Serialize(new BlockStoreObligationState { AuthToken = "key" }, JsonOptions.Wire));
         using var store = new HttpListener { Prefixes = { "http://127.0.0.1:5090/" } };
         store.Start();
-        var asked = store.GetContextAsync();
+        var asked = Task.Run(async () =>
+        {
+            var call = await store.GetContextAsync();
+            call.Response.StatusCode = 204;
+            call.Response.Close();
+            return $"{call.Request.HttpMethod} {call.Request.Url!.AbsolutePath} {call.Request.Headers["Authorization"]}";
+        });
         var storeVm = await CreateAsync(BlockStoreSpec());
         var running = (await _manager.GetVmAsync(storeVm))!;
         running.Spec.IpAddress = "127.0.0.1";
         running.Status = VmStatus.Running;
-        var customer = await CreateAsync(CustomerSpec());
+        var spec = CustomerSpec();
+        spec.ReplicationFactor = copies;
+        var customer = await CreateAsync(spec);
 
         Assert.True((await _manager.DeleteVmAsync(customer)).Success);
 
-        Assert.False(asked.IsCompleted); // DeleteVmAsync would have waited for the answer
+        if (copies == 0)
+            Assert.Equal($"DELETE /owners/{customer} Bearer key", await asked.WaitAsync(TimeSpan.FromSeconds(10)));
+        else
+            Assert.False(asked.IsCompleted); // DeleteVmAsync would have waited for the answer
     }
 
     /// <summary>
