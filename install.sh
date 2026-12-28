@@ -841,6 +841,29 @@ download_artifact_verified() {
     log_success "Verified $name"
 }
 
+# What the node agent needs besides libvirt and QEMU themselves. Without
+# sysbench a node gets no score, and without a score no VMs.
+LIBVIRT_TOOLS="bridge-utils virtinst cloud-image-utils genisoimage qemu-utils libguestfs-tools openssh-client sysbench"
+
+# A machine that already had libvirt may lack some of the tools. Installs only
+# those: a libvirt or QEMU that runs VMs is neither upgraded nor restarted.
+install_missing_libvirt_tools() {
+    local tool missing=""
+    for tool in $LIBVIRT_TOOLS; do
+        dpkg-query -W -f='${Status}' "$tool" 2>/dev/null | grep -q "ok installed" || missing="$missing $tool"
+    done
+    [ -n "$missing" ] || return 0
+
+    log_info "Installing missing tools:$missing"
+    # Existing nodes run without them, so a failure here doesn't stop an update.
+    if apt-get install -y $missing >> "$LOG_DIR/install.log" 2>&1; then
+        log_success "Installed:$missing"
+    else
+        log_warn "Could not install:$missing"
+        log_warn "Try manually: sudo apt-get install -y$missing"
+    fi
+}
+
 install_libvirt() {
     log_step "Installing libvirt/KVM and virtualization tools..."
     
@@ -853,13 +876,11 @@ install_libvirt() {
     if command -v virsh &> /dev/null && systemctl is-active --quiet libvirtd; then
         local virsh_version=$(virsh --version)
         log_success "libvirt already installed and running (version $virsh_version)"
+        install_missing_libvirt_tools
         return 0
     fi
     
-    PACKAGES="qemu-kvm libvirt-daemon-system libvirt-clients bridge-utils virtinst"
-    PACKAGES="$PACKAGES cloud-image-utils genisoimage qemu-utils"
-    PACKAGES="$PACKAGES libguestfs-tools openssh-client"
-    PACKAGES="$PACKAGES sysbench"
+    PACKAGES="qemu-kvm libvirt-daemon-system libvirt-clients $LIBVIRT_TOOLS"
     
     log_info "Installing virtualization packages..."
     log_info "This may take several minutes..."

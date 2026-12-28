@@ -117,6 +117,22 @@ public class VmsController : ControllerBase
     }
 
     /// <summary>
+    /// Ask a VM to restart, as the Restart button on the website does.
+    /// </summary>
+    [HttpPost("{vmId}/restart")]
+    public async Task<ActionResult<VmOperationResult>> Restart(string vmId, CancellationToken ct)
+    {
+        _logger.LogInformation("API: Restarting VM {VmId}", vmId);
+
+        var result = await _vmManager.RestartVmAsync(vmId, force: false, ct);
+
+        if (!result.Success)
+            return BadRequest(result);
+
+        return Ok(result);
+    }
+
+    /// <summary>
     /// Delete a VM
     /// </summary>
     [HttpDelete("{vmId}")]

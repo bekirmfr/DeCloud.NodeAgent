@@ -90,6 +90,6 @@ public sealed class RelayPortRestoreTests : IDisposable
             await Task.Delay(50);
 
         Assert.Contains(expected, _iptables);
-        Assert.Contains($"-I FORWARD 1 -p tcp -d {RelayIp} --dport 40001 -j ACCEPT", _iptables);
+        Assert.Contains($"-A DECLOUD_FORWARD -p tcp -d {RelayIp} --dport 40001 -j ACCEPT", _iptables);
     }
 }
