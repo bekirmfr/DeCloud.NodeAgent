@@ -39,7 +39,8 @@ namespace DeCloud.NodeAgent.Services;
 ///   3. Compute CIDv1 (raw codec, sha2-256 multihash, base32lower) for
 ///      each non-zero chunk.
 ///   4. Compare against stored manifest: push only genuinely changed chunks
-///      (content-addressed dedup across all VMs sharing an image).
+///      (content-addressed dedup across all VMs sharing an image), and those
+///      that the BlockStore VM has lost.
 ///   5. POST each new block to the local BlockStore VM HTTP API (POST /blocks).
 ///   6. Update the in-memory + on-disk manifest state.
 ///   7. POST updated manifest to the orchestrator.
@@ -308,16 +309,23 @@ public class LazysyncDaemon : BackgroundService
                 return false;
 
             // A version of which this store lost a block may never be completed.
-            using var has = await _blockstoreClient.PostAsJsonAsync($"{blockstoreAddr}/blocks/has", new { cids = blocks }, ct);
-            has.EnsureSuccessStatusCode();
-            var held = await has.Content.ReadFromJsonAsync<HeldBlocks>(ct);
-            return held!.Present.ToHashSet().IsSupersetOf(blocks);
+            return (await LostBlocksAsync(blockstoreAddr, blocks, ct)).Count == 0;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogWarning("VM {VmId}: the block store didn't say how far the copies are: {Error}", vmId, ex.Message);
             return false;
         }
+    }
+
+    /// <summary>Those of <paramref name="blocks"/> that the block store doesn't have.</summary>
+    private async Task<HashSet<string>> LostBlocksAsync(string blockstoreAddr, ICollection<string> blocks, CancellationToken ct)
+    {
+        if (blocks.Count == 0) return [];
+        using var response = await _blockstoreClient.PostAsJsonAsync($"{blockstoreAddr}/blocks/has", new { cids = blocks }, ct);
+        response.EnsureSuccessStatusCode();
+        var held = await response.Content.ReadFromJsonAsync<HeldBlocks>(ct);
+        return blocks.Except(held!.Present).ToHashSet();
     }
 
     // What this needs of the block store's answers.
@@ -513,10 +521,16 @@ public class LazysyncDaemon : BackgroundService
         long totalBytes;
         var isSeeding = state.Version == 0;
 
+        // Nobody else could send them: without this, no later version would ever be complete.
+        var lost = await LostBlocksAsync(blockstoreAddr, state.Chunks.Values.Distinct().ToList(), ct);
+        if (lost.Count > 0)
+            _logger.LogWarning(
+                "VM {VmId}: the block store lost {Count} block(s), they are sent again", vm.VmId, lost.Count);
+
         using (var disk = await FrozenDisk.OpenAsync(diskPath, FrozenDiskSocket, ct))
         {
             // ── Step 2-4: Scan, compute CIDs, diff against manifest ────────────
-            (changedChunks, zeroedChunks, totalBytes) = await ScanChunksAsync(disk, state, ct);
+            (changedChunks, zeroedChunks, totalBytes) = await ScanChunksAsync(disk, state, lost, ct);
 
             if (!evenIfSame && changedChunks.Count == 0 && zeroedChunks.Count == 0) return null;
 
@@ -667,7 +681,7 @@ public class LazysyncDaemon : BackgroundService
     /// must leave it, or a rebuild would bring their old content back.
     /// </returns>
     internal static async Task<(List<(long Offset, string Cid)> Changed, List<long> Zeroed, long TotalBytes)>
-        ScanChunksAsync(FrozenDisk disk, LazysyncState state, CancellationToken ct)
+        ScanChunksAsync(FrozenDisk disk, LazysyncState state, HashSet<string> lost, CancellationToken ct)
     {
         var changed = new List<(long Offset, string Cid)>();
         var zeroed = new List<long>();
@@ -695,8 +709,9 @@ public class LazysyncDaemon : BackgroundService
             totalBytes += read;
             var cid = ComputeCidV1(buf.AsSpan(0, read));
 
-            // Only include if CID actually changed (content-addressed dedup).
-            if (!state.Chunks.TryGetValue(offset, out var existing) || existing != cid)
+            // Only include if the CID actually changed (content-addressed dedup), or if the
+            // block store lost the block.
+            if (!state.Chunks.TryGetValue(offset, out var existing) || existing != cid || lost.Contains(cid))
                 changed.Add((offset, cid));
 
             offset += read;
