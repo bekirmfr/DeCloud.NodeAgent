@@ -73,6 +73,7 @@ public class GenericProxyController : ControllerBase
     ///   POST /api/vms/{vmId}/proxy/http/9999/challenge       → http://{vm-ip}:9999/challenge
     ///   GET  /api/vms/{vmId}/proxy/http/80/api/status        → http://{vm-ip}:80/api/status
     /// </summary>
+    [AllowCallers(AgentCaller.Orchestrator | AgentCaller.Tenant)]
     [HttpGet("http/{port:int}/{**path}")]
     [HttpPost("http/{port:int}/{**path}")]
     [HttpPut("http/{port:int}/{**path}")]
@@ -296,10 +297,10 @@ public class GenericProxyController : ControllerBase
     private static bool ShouldSkipHeader(string headerName)
     {
         var skip = new[] { "host", "connection", "transfer-encoding", "content-length" };
-        // The orchestrator's key for this node rides on proxied tenant traffic and
-        // must never reach the tenant's VM.
+        // What proves a request to this node must never reach the tenant's VM.
         return skip.Contains(headerName.ToLowerInvariant())
-            || headerName.Equals(AgentCallerMiddleware.KeyHeader, StringComparison.OrdinalIgnoreCase);
+            || headerName.Equals(AgentCallerMiddleware.KeyHeader, StringComparison.OrdinalIgnoreCase)
+            || headerName.Equals(TenantTraffic.Header, StringComparison.OrdinalIgnoreCase);
     }
     
     private static bool ShouldSkipResponseHeader(string headerName)
