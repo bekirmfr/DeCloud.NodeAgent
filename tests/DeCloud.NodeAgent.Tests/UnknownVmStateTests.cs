@@ -107,6 +107,34 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
         Assert.Equal(VmStatus.Stopped, _manager.GetAllVms().Single().Status);
     }
 
+    [Fact]
+    public async Task A_VM_that_runs_already_is_rebooted_even_when_the_last_known_state_is_behind()
+    {
+        Assert.True((await _manager.RestartVmAsync(Vm)).Success); // now tracked as Provisioning
+        _commands.Setup(c => c.ExecuteAsync("virsh", $"start {Vm}", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CommandResult { ExitCode = 1, StandardError = "error: Domain is already active" });
+        Assert.True((await _manager.RestartVmAsync(Vm)).Success);
+        _commands.Verify(c => c.ExecuteAsync("virsh", $"reboot {Vm}", It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task The_boot_id_comes_from_inside_the_VM_or_not_at_all()
+    {
+        CommandResult Answer(string arguments) => new()
+        {
+            StandardOutput = arguments.Contains("guest-file-open") ? "{\"return\":1000}\n"
+                : arguments.Contains("guest-file-read") ? "{\"return\":{\"count\":5,\"buf-b64\":\"YWItMQo=\",\"eof\":true}}\n"
+                : "{\"return\":{}}\n"
+        };
+        var guest = _commands.Setup(c => c.ExecuteAsync(
+            "virsh", It.Is<string>(a => a.StartsWith("qemu-agent-command")), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()));
+        guest.ReturnsAsync((string _, string arguments, TimeSpan _, CancellationToken _) => Answer(arguments));
+        Assert.Equal("ab-1", await _manager.GetBootIdAsync(Vm));
+
+        guest.ReturnsAsync(new CommandResult { ExitCode = 1, StandardError = "error: Guest agent is not responding" });
+        Assert.Null(await _manager.GetBootIdAsync(Vm));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

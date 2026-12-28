@@ -68,6 +68,11 @@ public interface IVmManager
     Task<VmOperationResult> ResumeVmAsync(string vmId, CancellationToken ct = default);
     
     Task<VmInstance?> GetVmAsync(string vmId, CancellationToken ct = default);
+    /// <summary>
+    /// The random id Linux gives itself at every boot, read through the VM's guest agent.
+    /// Null when the VM doesn't answer or doesn't allow it.
+    /// </summary>
+    Task<string?> GetBootIdAsync(string vmId, CancellationToken ct = default);
     IReadOnlyCollection<VmInstance> GetAllVms(VmRole? vmRole = null, Shared.Enums.VmStatus? vmState = null);
     /// <summary>
     /// True once the manager has loaded every VM this node owns, so GetAllVms is the

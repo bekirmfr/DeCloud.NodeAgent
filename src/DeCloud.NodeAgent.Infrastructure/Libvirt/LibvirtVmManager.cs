@@ -1503,20 +1503,21 @@ public class LibvirtVmManager : IVmManager
         var domainIsRunning = _vms.TryGetValue(vmId, out var tracked)
             && tracked.Status == VmStatus.Running;
 
-        CommandResult result;
+        CommandResult result = new() { ExitCode = -1 };
         if (!domainIsRunning)
         {
             _logger.LogInformation(
                 "VM {VmId} is not running — using virsh start instead of reset/reboot", vmId);
             result = await _executor.ExecuteAsync("virsh", $"start {vmId}", ct);
         }
-        else
+        // "already active": the tracked status was behind, e.g. right after an earlier restart.
+        if (domainIsRunning || result.StandardError.Contains("already active"))
         {
             var command = force ? "reset" : "reboot";
             result = await _executor.ExecuteAsync("virsh", $"{command} {vmId}", ct);
         }
 
-        if (result.Success || result.StandardError.Contains("already active"))
+        if (result.Success)
         {
             if (_vms.TryGetValue(vmId, out var restarted))
             {
@@ -1529,6 +1530,28 @@ public class LibvirtVmManager : IVmManager
         }
         _logger.LogError("Failed to restart VM {VmId}: {Error}", vmId, result.StandardError);
         return VmOperationResult.Fail(vmId, result.StandardError, "RESTART_FAILED");
+    }
+
+    public async Task<string?> GetBootIdAsync(string vmId, CancellationToken ct = default)
+    {
+        if (await AskGuestAsync("guest-file-open", "\"path\":\"/proc/sys/kernel/random/boot_id\",\"mode\":\"r\"") is not { } opened)
+            return null;
+        var handle = $"\"handle\":{opened.GetInt64()}";
+        var read = await AskGuestAsync("guest-file-read", handle);
+        await AskGuestAsync("guest-file-close", handle);
+        return read is { } file && file.TryGetProperty("buf-b64", out var text)
+            ? global::System.Text.Encoding.ASCII.GetString(Convert.FromBase64String(text.GetString() ?? "")).Trim() is { Length: > 0 } id ? id : null
+            : null;
+
+        async Task<JsonElement?> AskGuestAsync(string command, string arguments)
+        {
+            var json = $"{{\"execute\":\"{command}\",\"arguments\":{{{arguments}}}}}".Replace("\"", "\\\"");
+            var answer = await _executor.ExecuteAsync(
+                "virsh", $"qemu-agent-command --timeout 5 {vmId} \"{json}\"", TimeSpan.FromSeconds(10), ct);
+            return answer.Success
+                ? JsonDocument.Parse(answer.StandardOutput).RootElement.GetProperty("return").Clone()
+                : null;
+        }
     }
 
     public async Task<VmOperationResult> DeleteVmAsync(string vmId, CancellationToken ct = default)

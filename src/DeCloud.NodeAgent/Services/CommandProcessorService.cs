@@ -225,9 +225,26 @@ public class CommandProcessorService : BackgroundService
             "⚙️  Processing command {CommandId}: {Type}",
             command.CommandId, command.Type);
 
+        if (command.Type == NodeCommandType.RestartVm)
+        {
+            // The answer waits until the VM has booted again. Other commands don't wait for
+            // that, but they do wait until the VM has been asked: a stop must not overtake it.
+            var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = RunAndAnswerAsync(command, () => HandleRestartVmAsync(command.Payload, asked, ct), ct)
+                .ContinueWith(_ => asked.TrySetResult(), CancellationToken.None);
+            await asked.Task;
+            return;
+        }
+
+        await RunAndAnswerAsync(command, () => ExecuteCommandAsync(command, ct), ct);
+    }
+
+    private async Task RunAndAnswerAsync(
+        PendingCommand command, Func<Task<(bool success, string? data)>> run, CancellationToken ct)
+    {
         try
         {
-            var (success, data) = await ExecuteCommandAsync(command, ct);
+            var (success, data) = await run();
 
             if (command.RequiresAck)
             {
@@ -238,6 +255,10 @@ public class CommandProcessorService : BackgroundService
             _logger.LogInformation(
                 "✓ Command {CommandId} completed: {Success}",
                 command.CommandId, success);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger.LogInformation("Command {CommandId} not answered: the agent is stopping", command.CommandId);
         }
         catch (Exception ex)
         {
@@ -263,9 +284,6 @@ public class CommandProcessorService : BackgroundService
 
             case NodeCommandType.StopVm:
                 return (await HandleStopVmAsync(command.Payload, ct), null);
-
-            case NodeCommandType.RestartVm:
-                return (await HandleRestartVmAsync(command.Payload, ct), null);
 
             case NodeCommandType.DeleteVm:
                 return (await HandleDeleteVmAsync(command.Payload, ct), null);
@@ -716,16 +734,18 @@ public class CommandProcessorService : BackgroundService
     }
 
     /// <summary>
-    /// Asks the guest to reboot. The VM is never off, so unlike a stop this releases
-    /// neither its GPU nor its GPU proxy token.
+    /// Asks the guest to reboot and waits until it has (<see cref="RestartWatch"/>). The VM is
+    /// never off, so unlike a stop this releases neither its GPU nor its GPU proxy token.
     /// </summary>
-    private async Task<bool> HandleRestartVmAsync(string payload, CancellationToken ct)
+    private async Task<(bool success, string? data)> HandleRestartVmAsync(
+        string payload, TaskCompletionSource asked, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(payload);
         var vmId = GetStringProperty(doc.RootElement, "VmId", "vmId");
-        if (string.IsNullOrEmpty(vmId)) return false;
+        if (string.IsNullOrEmpty(vmId)) return (false, null);
 
         var manager = await ResolveManagerForVmAsync(vmId, ct);
+        var bootId = await manager.GetBootIdAsync(vmId, ct);
         var result = await manager.RestartVmAsync(vmId, force: false, ct);
         if (!result.Success)
         {
@@ -733,7 +753,9 @@ public class CommandProcessorService : BackgroundService
             throw new InvalidOperationException(
                 $"{result.ErrorCode ?? "RESTART_FAILED"}: {result.ErrorMessage ?? "restart failed"}");
         }
-        return true;
+        asked.TrySetResult();
+        return (true, await RestartWatch.WaitAsync(
+            manager, vmId, bootId, RestartWatch.Limit, TimeSpan.FromSeconds(3), ct));
     }
 
     private async Task<bool> HandleStopVmAsync(string payload, CancellationToken ct)
