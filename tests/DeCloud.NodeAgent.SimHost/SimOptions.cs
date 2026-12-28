@@ -19,6 +19,7 @@ public sealed class SimOptions
     public int BenchmarkScore { get; set; } = 1000;
     public int MemoryGb { get; set; } = 8;
     public int StorageGb { get; set; } = 80;
+    // What the orchestrator's speed test measures too (SimulatedLine).
     // 40 Mbps keeps a simulated node below the orchestrator's relay threshold
     // (ObligationEligibility.RelayMinBandwidthBps = 50 Mbps). A relay needs a real
     // WireGuard server inside a real VM, which the simulated stack cannot provide.

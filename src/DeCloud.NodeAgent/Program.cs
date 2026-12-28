@@ -91,6 +91,8 @@ builder.Services.AddTransient(sp => new TimeBySizeHandler(
 builder.Services.AddHttpClient<OrchestratorClient>()
     .ConfigureHttpClient(client => client.Timeout = Timeout.InfiniteTimeSpan) // TimeBySizeHandler sets it
     .AddHttpMessageHandler<TimeBySizeHandler>();
+// Not through TimeBySizeHandler, which holds whole answers in memory.
+builder.Services.AddHttpClient<NetworkSpeedTest>(client => client.Timeout = Timeout.InfiniteTimeSpan);
 
 // HttpClient for VM proxy (used by InternalProxyController and GenericProxyController)
 // Both controllers share this named HttpClient for proxying to VMs
