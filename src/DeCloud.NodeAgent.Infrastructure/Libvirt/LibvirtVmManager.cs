@@ -1726,6 +1726,9 @@ public class LibvirtVmManager : IVmManager
         return VmOperationResult.Ok(vmId, VmStatus.Stopped);
     }
 
+    internal static string DataDiskPath(LibvirtVmManagerOptions options, VmRole role) =>
+        Path.Combine(options.VmStoragePath, "data", $"{role.ToString().ToLowerInvariant()}.qcow2");
+
     /// <summary>
     /// The data disk of the VM's role, created empty if there is none yet. It lies outside
     /// the VM's directory, so deleting the VM leaves it. The guest formats it. QEMU locks
@@ -1736,8 +1739,8 @@ public class LibvirtVmManager : IVmManager
     {
         if (spec.DataDiskBytes <= 0) return null;
 
-        var dir = Path.Combine(_options.VmStoragePath, "data");
-        var path = Path.Combine(dir, $"{spec.Role.ToString().ToLowerInvariant()}.qcow2");
+        var path = DataDiskPath(_options, spec.Role);
+        var dir = Path.GetDirectoryName(path)!;
         if (File.Exists(path))
         {
             var info = await _executor.ExecuteAsync("qemu-img", $"info --output=json \"{path}\"", ct);
@@ -1875,7 +1878,7 @@ public class LibvirtVmManager : IVmManager
     {
         lock (_vms)
         {
-            IEnumerable<VmInstance> result = _vms.Values;
+            IEnumerable<VmInstance> result = _vms.Values.Where(vm => !vm.IsSetAside);
 
             if (vmRole != null)
                 result = result.Where(vm => vm.Spec.Role == vmRole);
@@ -1886,12 +1889,27 @@ public class LibvirtVmManager : IVmManager
         }
     }
 
+    public IReadOnlyCollection<VmInstance> GetSetAsideVms()
+    {
+        lock (_vms) return _vms.Values.Where(vm => vm.IsSetAside).ToList();
+    }
+
+    public async Task SetAsideAsync(string vmId, bool aside, CancellationToken ct = default)
+    {
+        var vm = _vms[vmId];
+        var labels = new Dictionary<string, string>(vm.Spec.Labels ?? []);
+        if (aside) labels[VmInstance.SetAsideLabel] = "true";
+        else labels.Remove(VmInstance.SetAsideLabel);
+        vm.Spec.Labels = labels; // replaced, not changed: others may be reading it
+        await _repository.SaveVmAsync(vm);
+    }
+
     public IReadOnlyCollection<VmInstance> GetSystemVms(Shared.Enums.VmStatus? vmState = null)
     {
         lock (_vms)
         {
             IEnumerable<VmInstance> result = _vms.Values
-                .Where(vm => vm.Spec.Category == VmCategory.System);
+                .Where(vm => vm.Spec.Category == VmCategory.System && !vm.IsSetAside);
 
             if (vmState != null)
                 result = result.Where(vm => vm.Status == vmState);
@@ -1927,7 +1945,7 @@ public class LibvirtVmManager : IVmManager
         lock (_vms)
         {
             return _vms.Values
-                .Where(v => v.Status == VmStatus.Running)
+                .Where(v => v.Status == VmStatus.Running && !v.IsSetAside)
                 .ToList();
         }
     }

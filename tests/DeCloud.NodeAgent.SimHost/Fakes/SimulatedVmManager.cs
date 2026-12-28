@@ -224,6 +224,11 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
                 .ToList();
     }
 
+    // The simulated node has no system VMs to update.
+    public IReadOnlyCollection<VmInstance> GetSetAsideVms() => [];
+    public Task SetAsideAsync(string vmId, bool aside, CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
     public IReadOnlyCollection<VmInstance> GetSystemVms(VmStatus? vmState = null)
     {
         lock (_vms)

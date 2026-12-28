@@ -119,10 +119,11 @@ public interface IObligationStateService
     Task<string?> GetTemplateInUseJsonAsync(string role, CancellationToken ct = default);
 
     /// <summary>
-    /// Record that a healthy VM of the role runs with this template revision. Does
-    /// nothing if a different one has been received since, because it is gone then.
+    /// Record that a healthy VM of the role runs with this template. Without its JSON,
+    /// the received one is taken, or nothing done if that has another revision by now.
     /// </summary>
-    Task SetTemplateInUseAsync(string role, int revision, CancellationToken ct = default);
+    Task SetTemplateInUseAsync(
+        string role, int revision, string? templateJson = null, CancellationToken ct = default);
 
     /// <summary>
     /// Get the current stored revision for a role's system template (0 if absent).

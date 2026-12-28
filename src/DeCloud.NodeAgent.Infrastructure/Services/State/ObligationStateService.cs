@@ -191,11 +191,12 @@ public sealed class ObligationStateService : IObligationStateService
     }
 
     /// <inheritdoc/>
-    public async Task SetTemplateInUseAsync(string role, int revision, CancellationToken ct = default)
+    public async Task SetTemplateInUseAsync(
+        string role, int revision, string? templateJson = null, CancellationToken ct = default)
     {
         var canonical = ValidateRole(role);
         if (canonical is null) return;
-        if (await _repository.SetTemplateInUseAsync(canonical, revision, ct))
+        if (await _repository.SetTemplateInUseAsync(canonical, revision, templateJson, ct))
             _logger.LogInformation("System template [{Role}] r{Revision} is now the one in use", canonical, revision);
     }
 

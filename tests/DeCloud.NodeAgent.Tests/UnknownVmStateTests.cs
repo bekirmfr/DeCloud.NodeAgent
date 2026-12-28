@@ -1,4 +1,5 @@
 using DeCloud.NodeAgent.Core.Interfaces;
+using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Interfaces.SystemVm;
 using DeCloud.NodeAgent.Core.Models;
@@ -205,6 +206,7 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
         var vms = new Mock<IVmManager>();
         vms.Setup(v => v.IsVmListComplete).Returns(loaded);
         vms.Setup(v => v.GetAllVms(null, null)).Returns([]);
+        vms.Setup(v => v.GetSetAsideVms()).Returns([]);
 
         var duties = new Mock<IObligationStateService>();
         duties.Setup(o => o.GetObligationsAsync(It.IsAny<CancellationToken>()))
@@ -222,7 +224,11 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
             duties.Object, Mock.Of<ISystemVmService>(),
             new IntentComputation(reality, NullLogger<IntentComputation>.Instance), reality,
             new OutstandingCommands(NullLogger<OutstandingCommands>.Instance),
-            pipeline.Object, vms.Object, _repository, NullLogger<SystemVmReconciler>.Instance);
+            pipeline.Object, vms.Object, _repository,
+            new SystemVmUpdater(duties.Object, Mock.Of<ISystemVmService>(), vms.Object,
+                Mock.Of<IArtifactCacheService>(), Mock.Of<IImageManager>(), Mock.Of<IQmpClient>(), _commands.Object,
+                Options.Create(new LibvirtVmManagerOptions()), NullLogger<SystemVmUpdater>.Instance),
+            NullLogger<SystemVmReconciler>.Instance);
 
         await reconciler.RunCycleAsync(default);
 

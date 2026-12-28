@@ -97,7 +97,14 @@ public sealed class SystemVmService : ISystemVmService
             return false;
         }
 
-        return ip.Split('/')[0].Trim() == callerIp;
+        if (ip.Split('/')[0].Trim() == callerIp) return true;
+
+        foreach (var waiting in _vmManager.GetSetAsideVms().Where(v => v.Spec.Role == vmRole))
+        {
+            if (await _vmManager.GetVmIpAddressAsync(waiting.VmId, ct) == callerIp)
+                waiting.AskedForIdentity = true;
+        }
+        return false;
     }
 
     public string? GetDashboardBaseUrl(string role)
@@ -181,6 +188,14 @@ public sealed class SystemVmService : ISystemVmService
         GetRunningVm(role) is { } vm
         && GetTemplateRevision(vm.VmId) is { } revision
         && await _obligationState.GetSystemTemplateRevisionAsync(role, ct) > revision;
+
+    public async Task<List<string>> GetUpdatesWaitingAsync(CancellationToken ct = default)
+    {
+        var waiting = new List<string>();
+        foreach (var role in (await GetTemplateRevisionsAsync(ct)).Keys)
+            if (await IsUpdateWaitingAsync(role, ct)) waiting.Add(role);
+        return waiting;
+    }
 
     // Keeps the VM record in SQLite small.
     private const int CrashLogMaxLength = 8192;

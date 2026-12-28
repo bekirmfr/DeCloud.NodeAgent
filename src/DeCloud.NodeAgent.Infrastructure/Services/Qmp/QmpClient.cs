@@ -52,14 +52,17 @@ public class QmpClient : IQmpClient
         return doc.RootElement.Clone();
     }
 
-    public async Task<string?> GetPrimaryDriveNodeAsync(string vmId, CancellationToken ct = default)
+    public Task<string?> GetPrimaryDriveNodeAsync(string vmId, CancellationToken ct = default) =>
+        GetDriveNodeAsync(vmId, 0, ct);
+
+    public async Task<string?> GetDriveNodeAsync(string vmId, int index, CancellationToken ct = default)
     {
         try
         {
             var ret = await SendAsync(vmId, "query-block", ct: ct);
             // QEMU 8.2.2 / libvirt: the top-level "device" field is always empty.
-            // Identify the primary disk by its place in the VM: "qdev" holds the
-            // alias libvirt gives the first virtio disk (vda in our domain XML).
+            // Identify the disk by its place in the VM: "qdev" holds the alias that
+            // libvirt gives a virtio disk (0 is vda in our domain XML).
             // Do not look at backing_file_depth: a freshly deployed disk sits on a
             // base image (1), a disk rebuilt from its blocks stands alone (0).
             // Return inserted.node-name (e.g. "libvirt-2-format") — the block node
@@ -70,14 +73,14 @@ public class QmpClient : IQmpClient
             {
                 if (!dev.TryGetProperty("inserted", out var ins)) continue;
                 if (!dev.TryGetProperty("qdev", out var qdev)) continue;
-                if (qdev.GetString()?.Contains("/virtio-disk0/") != true) continue;
+                if (qdev.GetString()?.Contains($"/virtio-disk{index}/") != true) continue;
                 if (ins.TryGetProperty("node-name", out var nodeName))
                 {
                     var name = nodeName.GetString();
                     if (!string.IsNullOrEmpty(name))
                     {
                         _logger.LogDebug(
-                            "VM {VmId}: primary disk node={Node}", vmId, name);
+                            "VM {VmId}: disk {Index} node={Node}", vmId, index, name);
                         return name;
                     }
                 }
