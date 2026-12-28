@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.NodeAgent.Infrastructure.Services;
+using DeCloud.NodeAgent.Infrastructure.Services.Exports;
 using DeCloud.NodeAgent.SimHost.Fakes;
 
 namespace DeCloud.NodeAgent.SimHost;
@@ -76,6 +77,7 @@ public static class SimAgentHost
         Replace<INatRuleManager, NoopNatRuleManager>(services);
         Replace<IPortForwardingManager, NoopPortForwardingManager>(services);
         Replace<ICommandExecutor, RefusingCommandExecutor>(services);
+        Replace<IVmImageMaker, SimulatedImageMaker>(services);
 
         foreach (var d in services
                      .Where(d => d.ServiceType == typeof(IHostedService) &&

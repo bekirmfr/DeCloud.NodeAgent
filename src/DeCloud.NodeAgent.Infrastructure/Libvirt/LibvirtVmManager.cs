@@ -58,7 +58,7 @@ public class LibvirtVmManager : IVmManager
     private readonly Dictionary<string, (long cpuTimeNs, DateTime wallTime)> _previousCpuSamples = new();
     private int _nextVncPort;
     private readonly object _copyRoundLock = new();
-    private CopyRound? _copyRound; // the last one; there is never more than one at a time
+    private readonly Dictionary<string, CopyRound> _copyRounds = []; // the last one of each VM
     private readonly HashSet<string> _starting = []; // VMs that StartVmAsync is busy with
     private uint _nextVsockCid = 3; // CID 0=hypervisor, 1=reserved, 2=host, 3+=guests
     private bool _initialized = false;
@@ -1380,11 +1380,11 @@ public class LibvirtVmManager : IVmManager
         lock (_copyRoundLock)
         {
             _starting.Add(vmId);
-            round = _copyRound;
+            _copyRounds.TryGetValue(vmId, out round);
         }
         try
         {
-            if (round?.VmId == vmId) await round.EndAsync(ct);
+            if (round != null) await round.EndAsync(ct);
             return await StartDomainAsync(instance, ct);
         }
         finally
@@ -1486,8 +1486,8 @@ public class LibvirtVmManager : IVmManager
         if (!force)
         {
             CopyRound? round;
-            lock (_copyRoundLock) round = _copyRound;
-            if (round?.VmId == vmId) await round.EndAsync(ct);
+            lock (_copyRoundLock) _copyRounds.TryGetValue(vmId, out round);
+            if (round != null) await round.EndAsync(ct);
         }
 
         // Stop the domain. Graceful ACPI shutdown by default; force => immediate
@@ -1925,7 +1925,8 @@ public class LibvirtVmManager : IVmManager
     }
 
     /// <summary>
-    /// Start a copy round of a VM; dispose it when the round is over. Null if the VM isn't
+    /// Start a copy round of a VM; dispose it when the round is over. Null if its disk is being
+    /// read already, or if the VM isn't
     /// running (any more): it is marked as stopping before StopVmAsync looks for a round,
     /// so either that call sees the round, or the round doesn't start. A round of a VM that is
     /// shut down (<paramref name="stopped"/>) works the same way with StartVmAsync.
@@ -1936,8 +1937,39 @@ public class LibvirtVmManager : IVmManager
         {
             if (!_vms.TryGetValue(vmId, out var vm) || vm.Status != (stopped ? VmStatus.Stopped : VmStatus.Running) ||
                 stopped && _starting.Contains(vmId)) return null;
-            return _copyRound = new CopyRound(vmId, agentStopping);
+            if (_copyRounds.TryGetValue(vmId, out var last) && !last.Over.IsCompleted) return null;
+            return _copyRounds[vmId] = new CopyRound(agentStopping);
         }
+    }
+
+    /// <summary>
+    /// The same, but waits for a round that is going on. Null only if the VM is neither
+    /// running nor stopped.
+    /// </summary>
+    public async Task<CopyRound?> NextCopyRoundAsync(string vmId, bool stopped, CancellationToken ct)
+    {
+        while (true)
+        {
+            Task over;
+            lock (_copyRoundLock)
+            {
+                if (BeginCopyRound(vmId, ct, stopped) is { } round) return round;
+                if (!_copyRounds.TryGetValue(vmId, out var last) || last.Over.IsCompleted) return null;
+                over = last.Over;
+            }
+            await over.WaitAsync(ct);
+        }
+    }
+
+    /// <summary>Of the VM's network card, also when the VM is shut down.</summary>
+    public async Task<string?> GetMacAddressAsync(string vmId, CancellationToken ct = default)
+    {
+        var domiflistResult = await _executor.ExecuteAsync("virsh", $"domiflist {vmId}", ct);
+        if (!domiflistResult.Success) return null;
+
+        var macMatch = Regex.Match(domiflistResult.StandardOutput, @"([0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2})",
+            RegexOptions.IgnoreCase);
+        return macMatch.Success ? macMatch.Value.ToLower() : null;
     }
 
     public IReadOnlyCollection<VmInstance> GetRunningVms()
@@ -2083,14 +2115,7 @@ public class LibvirtVmManager : IVmManager
         var result = await _executor.ExecuteAsync("virsh", "net-dhcp-leases default", ct);
         if (!result.Success) return null;
 
-        var domiflistResult = await _executor.ExecuteAsync("virsh", $"domiflist {vmId}", ct);
-        if (!domiflistResult.Success) return null;
-
-        var macMatch = Regex.Match(domiflistResult.StandardOutput, @"([0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2})",
-            RegexOptions.IgnoreCase);
-        if (!macMatch.Success) return null;
-
-        var vmMac = macMatch.Value.ToLower();
+        if (await GetMacAddressAsync(vmId, ct) is not { } vmMac) return null;
 
         foreach (var line in result.StandardOutput.Split('\n'))
         {
