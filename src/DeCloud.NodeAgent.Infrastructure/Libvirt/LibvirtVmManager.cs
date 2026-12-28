@@ -132,6 +132,17 @@ public class LibvirtVmManager : IVmManager
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
+    /// <summary>Tells libvirt which traffic customer VMs may have; see <see cref="CustomerVmFilter"/>.</summary>
+    private async Task<bool> DefineCustomerFilterAsync(CancellationToken ct)
+    {
+        var path = Path.Combine(_options.VmStoragePath, $"{CustomerVmFilter.Name}.xml");
+        await File.WriteAllTextAsync(path, CustomerVmFilter.Xml, ct);
+        var result = await _executor.ExecuteAsync("virsh", $"nwfilter-define {path}", ct);
+        if (!result.Success)
+            _logger.LogError("Failed to define the network filter of customer VMs: {Error}", result.StandardError);
+        return result.Success;
+    }
+
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         if (_initialized || _isWindows)
@@ -174,6 +185,7 @@ public class LibvirtVmManager : IVmManager
             // =====================================================
             // STEP 2: Reconcile with libvirt to get actual state
             // =====================================================
+            await DefineCustomerFilterAsync(ct); // VMs that run now get a changed filter at once
             if (_options.ReconcileOnStartup)
             {
                 await ReconcileAllWithLibvirtAsync(ct);
@@ -1007,6 +1019,16 @@ public class LibvirtVmManager : IVmManager
             // =====================================================
             // STEP 6: Define VM in libvirt
             // =====================================================
+            if (spec.Category != VmCategory.System && !await DefineCustomerFilterAsync(ct))
+            {
+                instance.Status = VmStatus.Error;
+                await _repository.UpdateVmStateAsync(spec.Id, VmStatus.Error);
+                try { Directory.Delete(vmDir, recursive: true); } catch { }
+
+                return VmOperationResult.Fail(spec.Id,
+                    "The node could not separate this VM from the others", "NETWORK_FILTER_FAILED");
+            }
+
             _logger.LogInformation("VM {VmId}: Defining VM in libvirt", spec.Id);
 
             var defineResult = await _executor.ExecuteAsync("virsh", $"define {xmlPath}", ct);
@@ -3377,13 +3399,13 @@ public class LibvirtVmManager : IVmManager
         // ========================================
         // All VMs of a node share one bridge. A customer VM that takes the address of the
         // host or of a system VM could catch what is meant for it, such as the key of the
-        // block store. libvirt's own filter lets a VM use only its own MAC address and the
-        // IP address it got from the host by DHCP.
+        // block store. The filter lets a VM use only its own MAC address and the IP address
+        // it got from the host by DHCP, and keeps it away from every other VM.
         // System VMs are ours, and the relay forwards packets with other addresses.
         var addressFilterXml = spec.Category == VmCategory.System
             ? ""
             : $@"
-                  <filterref filter='clean-traffic'>
+                  <filterref filter='{CustomerVmFilter.Name}'>
                     <parameter name='CTRL_IP_LEARNING' value='dhcp'/>
                     <parameter name='DHCPSERVER' value='{BridgeHostAddress}'/>
                   </filterref>";
