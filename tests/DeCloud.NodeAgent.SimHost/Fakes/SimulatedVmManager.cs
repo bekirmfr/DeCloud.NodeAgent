@@ -161,6 +161,14 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
             return VmOperationResult.Ok(vmId, VmStatus.Provisioning);
         });
 
+    /// <summary>A booted VM's start time: like the real id, it differs after every boot.</summary>
+    public Task<string?> GetBootIdAsync(string vmId, CancellationToken ct = default)
+    {
+        lock (_vms)
+            return Task.FromResult(_vms.TryGetValue(vmId, out var vm) && vm.Status == VmStatus.Running
+                ? vm.StartedAt?.Ticks.ToString() : null);
+    }
+
     public Task<VmOperationResult> PauseVmAsync(string vmId, CancellationToken ct = default)
         => Transition(vmId, vm => { vm.Status = VmStatus.Paused; return VmOperationResult.Ok(vmId, VmStatus.Paused); });
 
