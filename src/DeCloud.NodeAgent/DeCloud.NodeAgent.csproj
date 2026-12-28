@@ -47,4 +47,8 @@
     <PackageReference Include="System.Net.Http.Json" Version="10.0.16" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeCloud.NodeAgent.Tests" />
+  </ItemGroup>
+
 </Project>

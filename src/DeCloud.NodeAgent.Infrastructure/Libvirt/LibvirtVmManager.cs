@@ -11,6 +11,7 @@ using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -44,6 +45,9 @@ public class LibvirtVmManager : IVmManager
 
     // Track our VMs in memory
     private readonly Dictionary<string, VmInstance> _vms = new();
+
+    /// <summary>VMs that are being created right now. A deletion ends the creation first.</summary>
+    private readonly ConcurrentDictionary<string, (CancellationTokenSource Stop, Task Ended)> _creating = new();
     private readonly SemaphoreSlim _lock = new(1, 1);
     // Serializes qemu-nbd operations — nbd0 is a system-wide resource.
     private static readonly SemaphoreSlim _nbdLock = new(1, 1);
@@ -345,22 +349,14 @@ public class LibvirtVmManager : IVmManager
 
                 if (vm.Status == VmStatus.Provisioning)
                 {
-                    // A Provisioning VM legitimately has no libvirt domain *while its
-                    // CreateVm is still running* (image download + qemu-img convert).
-                    // That state is only valid for as long as that operation runs. A
-                    // Provisioning row with no domain that has outlived the worst-case
-                    // provisioning time is an interrupted deploy (agent restart / crash
-                    // mid-download): nothing will ever advance it, yet the heartbeat keeps
+                    // While it is being created it has no domain yet, however long the download
+                    // of its disk takes. Otherwise the creation was interrupted (the agent
+                    // stopped): nothing will ever advance it, yet the heartbeat keeps
                     // advertising it and the orchestrator keeps recovering it. Fail it to
                     // Error; the ghost-reaper branch below soft-deletes it on the next
                     // cycle, the node stops advertising it, and the orchestrator
                     // reschedules a fresh CreateVm if it still wants the VM.
-                    //
-                    // Ceiling = ImageManager download timeout (30m) + qemu-img convert
-                    // timeout (30m) + margin. A live deploy never exceeds this, so this
-                    // never reaps a genuinely in-flight provision.
-                    if (DateTime.UtcNow - vm.CreatedAt < TimeSpan.FromMinutes(90))
-                        continue; // within the window — a real deploy may be in flight
+                    if (_creating.ContainsKey(vmId)) continue;
 
                     _logger.LogWarning(
                         "VM {VmId} stuck in Provisioning since {CreatedAt:o} with no libvirt " +
@@ -678,10 +674,16 @@ public class LibvirtVmManager : IVmManager
             await InitializeAsync(ct);
         }
 
+        var agentStops = ct;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ct = stop.Token;
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
         await _lock.WaitAsync(ct);
+        var locked = true;
         try
         {
-            if (_vms.ContainsKey(spec.Id))
+            if (_vms.ContainsKey(spec.Id) || !_creating.TryAdd(spec.Id, (stop, ended.Task)))
             {
                 return VmOperationResult.Fail(spec.Id, "VM already exists", "DUPLICATE");
             }
@@ -823,6 +825,9 @@ public class LibvirtVmManager : IVmManager
             // The disk identity comes from the manifest CIDs, not the base URL.
             string diskPath;
             string? dataDiskPath;
+            // This can take hours on a slow line. Other VMs can be created meanwhile.
+            _lock.Release();
+            locked = false;
             try
             {
                 dataDiskPath = await EnsureDataDiskAsync(spec, ct);
@@ -902,6 +907,8 @@ public class LibvirtVmManager : IVmManager
                 await _repository.UpdateVmStateAsync(spec.Id, VmStatus.Error);
                 return VmOperationResult.Fail(spec.Id, $"Failed to prepare disk: {ex.Message}", "DISK_ERROR");
             }
+            await _lock.WaitAsync(ct);
+            locked = true;
 
             // =====================================================
             // STEP 2.5: Clean cloud-init state from the overlay
@@ -1080,6 +1087,7 @@ public class LibvirtVmManager : IVmManager
                 // Background task to get IP address
                 _ = Task.Run(async () =>
                 {
+                    var ct = agentStops; // the creation has ended by then
                     await Task.Delay(TimeSpan.FromSeconds(15), ct);
 
                     await _lock.WaitAsync(ct);
@@ -1130,7 +1138,7 @@ public class LibvirtVmManager : IVmManager
                     {
                         _lock.Release();
                     }
-                }, ct);
+                }, agentStops);
 
                 return VmOperationResult.Ok(spec.Id, VmStatus.Running);
             }
@@ -1158,7 +1166,8 @@ public class LibvirtVmManager : IVmManager
         }
         finally
         {
-            _lock.Release();
+            if (locked) _lock.Release();
+            if (_creating.TryRemove(new(spec.Id, (stop, ended.Task)))) ended.SetResult();
         }
     }
 
@@ -1210,7 +1219,13 @@ public class LibvirtVmManager : IVmManager
 
                 // ── Step 2 + 3: Fetch each block and write at correct offset ──
                 // Blocks sorted by offset so writes are sequential (better I/O).
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
+                // The store may have to get a block from another node first. It gives up by
+                // itself when nothing arrives, so this only has to be longer than one block
+                // takes on a slow line.
+                using var http = new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(30) })
+                {
+                    Timeout = TimeSpan.FromMinutes(10)
+                };
                 http.DefaultRequestHeaders.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
 
                 var blockstoreVm = _vms.Values
@@ -1559,6 +1574,13 @@ public class LibvirtVmManager : IVmManager
         if (!_initialized) await InitializeAsync(ct);
 
         _logger.LogInformation("Deleting VM {VmId}", vmId);
+
+        if (_creating.TryGetValue(vmId, out var creation))
+        {
+            try { creation.Stop.Cancel(); }
+            catch (ObjectDisposedException) { } // it just ended
+            await creation.Ended.WaitAsync(ct);
+        }
 
         if (!_vms.TryGetValue(vmId, out var instance)) { 
             // Try to recover from database

@@ -79,23 +79,18 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 // will compile but crash at startup — the two-arg form does not register
 // TConcrete as a service. See the OrchestratorClient registration for the
 // canonical pattern.
-// ImageManager owns its own download deadline via ImageManagerOptions.DownloadTimeout
-// (30 min default) and a linked CancellationTokenSource in DownloadAndHashAsync.
-// HttpClient.Timeout is a hard ceiling enforced independently of any CancellationToken
-// (.NET behaviour); leaving the default 100 s here silently overrides the configured
-// download timeout. Set to InfiniteTimeSpan so the class-level deadline is the single
-// source of truth.
+// No limit here: PatientDownload gives up when nothing arrives any more.
 builder.Services.AddHttpClient<ImageManager>()
     .ConfigureHttpClient(client =>
     {
         client.Timeout = Timeout.InfiniteTimeSpan;
         client.DefaultRequestHeaders.UserAgent.ParseAdd("DeCloud-NodeAgent/1.0");
     });
+builder.Services.AddTransient(sp => new TimeBySizeHandler(
+    sp.GetRequiredService<IOptions<OrchestratorClientOptions>>().Value.Timeout));
 builder.Services.AddHttpClient<OrchestratorClient>()
-    .ConfigureHttpClient(client =>
-    {
-        client.Timeout = TimeSpan.FromMinutes(5);
-    });
+    .ConfigureHttpClient(client => client.Timeout = Timeout.InfiniteTimeSpan) // TimeBySizeHandler sets it
+    .AddHttpMessageHandler<TimeBySizeHandler>();
 
 // HttpClient for VM proxy (used by InternalProxyController and GenericProxyController)
 // Both controllers share this named HttpClient for proxying to VMs
@@ -112,7 +107,7 @@ builder.Services.AddHttpClient("VmProxy", client =>
 // Large artifact downloads (binaries up to several hundred MB).
 builder.Services.AddHttpClient("ArtifactDownload", client =>
 {
-    client.Timeout = TimeSpan.FromMinutes(10);
+    client.Timeout = Timeout.InfiniteTimeSpan; // PatientDownload gives up when nothing arrives any more
     client.DefaultRequestHeaders.UserAgent.ParseAdd("DeCloud-NodeAgent/1.0");
 });
 
