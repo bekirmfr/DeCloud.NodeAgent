@@ -305,21 +305,7 @@ public sealed class ArtifactCacheService : IArtifactCacheService
 
         try
         {
-            using var response = await _httpClient.GetAsync(
-                sourceUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-            response.EnsureSuccessStatusCode();
-
-            using var downloadStream = await response.Content.ReadAsStreamAsync(ct);
-            using var sha = SHA256.Create();
-            using var cryptoStream = new CryptoStream(downloadStream, sha, CryptoStreamMode.Read);
-            using var fileStream = new FileStream(
-                tmpPath, FileMode.Create, FileAccess.Write,
-                FileShare.None, bufferSize: 81920, useAsync: true);
-
-            await cryptoStream.CopyToAsync(fileStream, ct);
-            await fileStream.FlushAsync(ct);
-
-            var actualHash = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
+            var actualHash = await PatientDownload.ToFileAsync(_httpClient, sourceUrl, tmpPath, _logger, ct);
 
             if (!string.Equals(actualHash, sha256, StringComparison.OrdinalIgnoreCase))
             {

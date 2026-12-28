@@ -102,7 +102,6 @@ public partial class OrchestratorClient : IOrchestratorClient
         _artifactCache = artifactCache;
         _pendingCommands = pendingCommands;
         _httpClient.BaseAddress = new Uri(_options.BaseUrl.TrimEnd('/'));
-        _httpClient.Timeout = _options.Timeout;
     }
 
     public async Task InitializeAsync(CancellationToken ct = default)

@@ -32,6 +32,7 @@ public sealed class DataDiskTests : IDisposable
     private bool _diskCreationFails;
     private bool _filterFails;
     private long _virtualSize = 20L << 30;
+    private const string SlowImage = "https://example.com/slow.img";
 
     private string DataDisk => Path.Combine(_storage, "data", "blockstore.qcow2");
 
@@ -46,7 +47,11 @@ public sealed class DataDiskTests : IDisposable
 
         var images = new Mock<IImageManager>();
         images.Setup(i => i.EnsureImageAvailableAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new EnsureImageResult("/base.img", new string('a', 64)));
+            .Returns(async (string url, string _, CancellationToken ct) =>
+            {
+                if (url == SlowImage) await Task.Delay(Timeout.Infinite, ct);
+                return new EnsureImageResult("/base.img", new string('a', 64));
+            });
         images.Setup(i => i.CreateOverlayDiskAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string _, string vmId, long _, CancellationToken _) => Path.Combine(_storage, vmId, "disk.qcow2"));
 
@@ -207,6 +212,23 @@ public sealed class DataDiskTests : IDisposable
         Assert.Equal("NETWORK_FILTER_FAILED", result.ErrorCode);
         Assert.DoesNotContain(_run, c => c.StartsWith("virsh define") || c.StartsWith("virsh start"));
         await CreateAsync(BlockStoreSpec()); // system VMs don't use the filter
+    }
+
+    [Fact]
+    public async Task ASlowDownload_HoldsUpNoOtherVm_AndADeletionEndsIt()
+    {
+        var slow = CustomerSpec();
+        slow.BaseImageUrl = SlowImage;
+        var creation = _manager.CreateVmAsync(slow);
+
+        await CreateAsync(CustomerSpec()).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(creation.IsCompleted);
+
+        Assert.True((await _manager.DeleteVmAsync(slow.Id).WaitAsync(TimeSpan.FromSeconds(10))).Success);
+        Assert.False((await creation).Success);
+        Assert.DoesNotContain(_manager.GetAllVms(), v => v.VmId == slow.Id);
+        Assert.False(Directory.Exists(Path.Combine(_storage, slow.Id)));
+        Assert.DoesNotContain(_run, c => c.Contains($"start {slow.Id}"));
     }
 
     private XElement? FilterOf(string vmId) =>
