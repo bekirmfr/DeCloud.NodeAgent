@@ -30,6 +30,7 @@ public sealed class DataDiskTests : IDisposable
     private readonly Mock<ICommandExecutor> _commands = new();
     private readonly List<string> _run = [];
     private bool _diskCreationFails;
+    private bool _filterFails;
     private long _virtualSize = 20L << 30;
     private const string SlowImage = "https://example.com/slow.img";
 
@@ -187,18 +188,30 @@ public sealed class DataDiskTests : IDisposable
     }
 
     /// <summary>
-    /// A customer VM may use only the address it got from the host; the relay forwards
-    /// packets of others.
+    /// A customer VM may use only the address it got from the host and reaches no other VM;
+    /// the relay forwards packets of others.
     /// </summary>
     [Fact]
     public async Task OnlyCustomerVms_GetTheAddressFilter()
     {
         var customer = FilterOf(await CreateAsync(CustomerSpec()));
-        Assert.Equal("clean-traffic", customer?.Attribute("filter")?.Value);
+        Assert.Equal("decloud-customer", customer?.Attribute("filter")?.Value);
         Assert.Equal(new[] { "CTRL_IP_LEARNING=dhcp", "DHCPSERVER=192.168.122.1" },
             customer!.Elements("parameter").Select(p => $"{p.Attribute("name")!.Value}={p.Attribute("value")!.Value}"));
 
         Assert.Null(FilterOf(await CreateAsync(BlockStoreSpec())));
+    }
+
+    [Fact]
+    public async Task ACustomerVm_IsNotCreated_WhenItCantBeSeparatedFromTheOthers()
+    {
+        _filterFails = true;
+
+        var result = await _manager.CreateVmAsync(CustomerSpec());
+
+        Assert.Equal("NETWORK_FILTER_FAILED", result.ErrorCode);
+        Assert.DoesNotContain(_run, c => c.StartsWith("virsh define") || c.StartsWith("virsh start"));
+        await CreateAsync(BlockStoreSpec()); // system VMs don't use the filter
     }
 
     [Fact]
@@ -261,6 +274,9 @@ public sealed class DataDiskTests : IDisposable
         _run.Add($"{command} {arguments}");
         if (command == "qemu-img" && _diskCreationFails)
             return new CommandResult { ExitCode = 1, StandardError = "no space left" };
+
+        if (arguments.StartsWith("nwfilter-define") && _filterFails)
+            return new CommandResult { ExitCode = 1, StandardError = "no such filter" };
 
         if (command == "qemu-img" && arguments.StartsWith("info"))
             return new CommandResult { StandardOutput = $$"""{"virtual-size": {{_virtualSize}}}""" };
