@@ -39,7 +39,7 @@ public sealed class VmImageMaker(
         var mac = await vms.GetMacAddressAsync(vm.VmId, ct);
         var stopped = vm.Status == VmStatus.Stopped;
         using var round = await vms.NextCopyRoundAsync(vm.VmId, stopped, ct)
-            ?? throw new VmExportException("The VM must be running or stopped to be exported.");
+            ?? throw new VmExportException("The VM must be running or stopped to be exported. If it was just started, try again in a minute.");
         try
         {
             if (stopped)

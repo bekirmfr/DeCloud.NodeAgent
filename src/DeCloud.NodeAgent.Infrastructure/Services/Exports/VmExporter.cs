@@ -37,7 +37,7 @@ public sealed class VmExporter(
         if (vm.ComplianceHold)
             throw new VmExportException("This VM is administratively held.");
         if (vm.Spec.Role != VmRole.General || vm.Status is not (VmStatus.Running or VmStatus.Stopped))
-            throw new VmExportException("The VM must be running or stopped to be exported.");
+            throw new VmExportException("The VM must be running or stopped to be exported. If it was just started, try again in a minute.");
 
         // One request is enough, however often the button is pressed.
         if (!_unfinished.TryAdd(vm.VmId, null) &&
