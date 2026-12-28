@@ -2,7 +2,9 @@ using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.SystemVm;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
+using DeCloud.NodeAgent.Infrastructure.Services.Auth;
 using DeCloud.NodeAgent.Infrastructure.Services.State;
+using DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
 using DeCloud.Shared.Enums;
 using Microsoft.AspNetCore.Mvc;
 using DeCloud.NodeAgent.Security;
@@ -33,6 +35,7 @@ public class SystemVmController : ControllerBase
     private readonly IVmManager _vmManager;
     private readonly ObligationStateRepository _obligationStore;
     private readonly ISystemVmService _systemVmService;
+    private readonly SystemVmUpdater _updater;
     private readonly ILogger<SystemVmController> _logger;
 
     public SystemVmController(
@@ -40,14 +43,33 @@ public class SystemVmController : ControllerBase
         IVmManager vmManager,
         ObligationStateRepository obligationStore,
         ISystemVmService systemVmService,
+        SystemVmUpdater updater,
         ILogger<SystemVmController> logger)
     {
         _httpClientFactory = httpClientFactory;
         _vmManager = vmManager;
         _obligationStore = obligationStore;
         _systemVmService = systemVmService;
+        _updater = updater;
         _logger = logger;
     }
+
+    /// <summary>
+    /// Start updating the system VMs to the newest version received. Only while the node is
+    /// logged out: system VMs are critical, so they change only during maintenance.
+    /// </summary>
+    [HttpPost("update")]
+    public IActionResult Update()
+    {
+        if (!System.IO.File.Exists(AuthenticationManager.LoggedOutSentinelPath))
+            return Conflict(new { error = "The node is logged in. Log out first: sudo decloud logout" });
+        return _updater.Request()
+            ? Accepted(_updater.Current)
+            : Conflict(new { error = "An update is already running." });
+    }
+
+    [HttpGet("update")]
+    public IActionResult GetUpdate() => Ok(_updater.Current);
 
     // ── GET / HEAD / POST / PUT / DELETE / OPTIONS / PATCH ──────────────
 

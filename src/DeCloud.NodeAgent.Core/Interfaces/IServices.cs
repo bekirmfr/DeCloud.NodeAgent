@@ -73,7 +73,11 @@ public interface IVmManager
     /// Null when the VM doesn't answer or doesn't allow it.
     /// </summary>
     Task<string?> GetBootIdAsync(string vmId, CancellationToken ct = default);
+    /// <summary>Every VM of this node, except those set aside (see VmInstance.IsSetAside).</summary>
     IReadOnlyCollection<VmInstance> GetAllVms(VmRole? vmRole = null, Shared.Enums.VmStatus? vmState = null);
+    IReadOnlyCollection<VmInstance> GetSetAsideVms();
+    /// <summary>Set a system VM aside, or make it the one of its role again.</summary>
+    Task SetAsideAsync(string vmId, bool aside, CancellationToken ct = default);
     /// <summary>
     /// True once the manager has loaded every VM this node owns, so GetAllVms is the
     /// complete list. Before that (just after an agent restart) an empty list means

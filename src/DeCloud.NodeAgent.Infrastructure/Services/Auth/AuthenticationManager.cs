@@ -17,7 +17,7 @@ public class AuthenticationManager : BackgroundService
     // File paths
     private const string CredentialsFilePath = "/etc/decloud/credentials";
     private const string PendingAuthFile = "/etc/decloud/pending-auth";
-    private const string LoggedOutSentinelPath = "/etc/decloud/logged-out";
+    public const string LoggedOutSentinelPath = "/etc/decloud/logged-out";
 
     // Polling intervals
     private static readonly TimeSpan DiscoveryCheckInterval = TimeSpan.FromSeconds(5);

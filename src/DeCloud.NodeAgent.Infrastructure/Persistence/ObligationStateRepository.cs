@@ -313,11 +313,12 @@ public sealed class ObligationStateRepository : IDisposable
     }
 
     /// <summary>
-    /// Keep the received template as the one in use, if it still has this revision.
+    /// Keep this template as the one in use, or without its JSON the received one, if that
+    /// still has this revision.
     /// Returns <c>true</c> if that changed the template in use.
     /// </summary>
     public async Task<bool> SetTemplateInUseAsync(
-        string role, int revision, CancellationToken ct = default)
+        string role, int revision, string? templateJson = null, CancellationToken ct = default)
     {
         await _lock.WaitAsync(ct);
         try
@@ -325,8 +326,10 @@ public sealed class ObligationStateRepository : IDisposable
             using var cmd = _connection.CreateCommand();
             cmd.CommandText = @"
                 INSERT INTO system_template_in_use (role, template_json, revision, updated_at)
-                SELECT role, template_json, revision, @at FROM system_template
-                WHERE role = @role AND revision = @revision
+                SELECT @role, json, @revision, @at FROM (
+                    SELECT COALESCE(@json, (SELECT template_json FROM system_template
+                                            WHERE role = @role AND revision = @revision)) AS json)
+                WHERE json IS NOT NULL
                 ON CONFLICT(role) DO UPDATE SET
                     template_json = excluded.template_json,
                     revision      = excluded.revision,
@@ -334,6 +337,7 @@ public sealed class ObligationStateRepository : IDisposable
                 WHERE system_template_in_use.revision <> excluded.revision;";
             cmd.Parameters.AddWithValue("@role", role);
             cmd.Parameters.AddWithValue("@revision", revision);
+            cmd.Parameters.AddWithValue("@json", (object?)templateJson ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@at", DateTime.UtcNow.ToString("O"));
             return await cmd.ExecuteNonQueryAsync(ct) > 0;
         }

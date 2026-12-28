@@ -102,6 +102,7 @@ public sealed class SystemVmReconciler : BackgroundService
     private readonly IVmDeploymentPipeline _pipeline;
     private readonly IVmManager _vmManager;
     private readonly VmRepository _repository;
+    private readonly SystemVmUpdater _updater;
     private readonly ILogger<SystemVmReconciler> _logger;
 
     // Last logged Wait-decision signature per role. Suppresses the identical
@@ -123,6 +124,7 @@ public sealed class SystemVmReconciler : BackgroundService
         IVmDeploymentPipeline pipeline,
         IVmManager vmManager,
         VmRepository repository,
+        SystemVmUpdater updater,
         ILogger<SystemVmReconciler> logger)
     {
         _obligationState = obligationState;
@@ -133,6 +135,7 @@ public sealed class SystemVmReconciler : BackgroundService
         _pipeline = pipeline;
         _vmManager = vmManager;
         _repository = repository;
+        _updater = updater;
         _logger = logger;
     }
 
@@ -178,6 +181,9 @@ public sealed class SystemVmReconciler : BackgroundService
             _logger.LogInformation("SystemVmReconciler: the VMs are not loaded yet — waiting");
             return;
         }
+
+        // Not next to the checks below: during an update, a role's VM is meant to be off.
+        await _updater.RunAsync((role, templateJson) => CreateAsync(role, templateJson, aside: true, ct), ct);
 
         var obligations = await _obligationState.GetObligationsAsync(ct);
 
@@ -257,7 +263,7 @@ public sealed class SystemVmReconciler : BackgroundService
         if (reality.State == Reality.Healthy &&
             _systemVmService.GetTemplateRevision(reality.VmId!) is { } revision)
         {
-            await _obligationState.SetTemplateInUseAsync(role, revision, ct);
+            await _obligationState.SetTemplateInUseAsync(role, revision, ct: ct);
         }
 
         var failingFor = TrackFailing(role, reality, DateTime.UtcNow);
@@ -480,6 +486,17 @@ public sealed class SystemVmReconciler : BackgroundService
             return;
         }
 
+        await CreateAsync(obligationRole, templateJson, aside: false, ct);
+    }
+
+    /// <summary>
+    /// Create a VM of the role from this template. Returns its id, or null if that failed.
+    /// One that is set aside is for the updater: the matrix doesn't see it, so it gets no
+    /// outstanding command.
+    /// </summary>
+    private async Task<string?> CreateAsync(
+        string obligationRole, string templateJson, bool aside, CancellationToken ct)
+    {
         // ── 2. Deserialise ──────────────────────────────────────────────
         SystemVmTemplate template;
         try
@@ -493,7 +510,7 @@ public sealed class SystemVmReconciler : BackgroundService
                 "SystemVmReconciler [{Role}]: failed to deserialise system template — " +
                 "template JSON may be corrupt. Skipping Create.",
                 obligationRole);
-            return;
+            return null;
         }
 
         // ── 3. Architecture ─────────────────────────────────────────────
@@ -542,7 +559,7 @@ public sealed class SystemVmReconciler : BackgroundService
                 _logger.LogWarning(
                     "SystemVmReconciler [{Role}]: no storage quota received yet. Skipping Create this cycle.",
                     obligationRole);
-                return;
+                return null;
             }
         }
 
@@ -593,6 +610,8 @@ public sealed class SystemVmReconciler : BackgroundService
             }
         };
 
+        if (aside) vmSpec.Labels[VmInstance.SetAsideLabel] = "true";
+
         // relay-specific label injection block removed (P3.1.5).
         // Previously injected relay-subnet from obligation state so that
         // LibvirtVmManager STEP 5.5 could substitute __RELAY_SUBNET__ in cloud-init.
@@ -602,14 +621,17 @@ public sealed class SystemVmReconciler : BackgroundService
 
         // ── 6. Register outstanding command ─────────────────────────────
         var commandId = Guid.NewGuid().ToString();
-        _outstanding.Set(obligationRole, new OutstandingCommand
+        if (!aside)
         {
-            CommandId = commandId,
-            Kind = OutstandingCommandKind.Create,
-            VmId = vmId,
-            IssuedAt = DateTime.UtcNow,
-            TemplateRevision = template?.Revision ?? 0
-        });
+            _outstanding.Set(obligationRole, new OutstandingCommand
+            {
+                CommandId = commandId,
+                Kind = OutstandingCommandKind.Create,
+                VmId = vmId,
+                IssuedAt = DateTime.UtcNow,
+                TemplateRevision = template.Revision
+            });
+        }
 
         // ── 7–8. Create VM, set services ────────────────────────────────
         // Outstanding command is intentionally NOT cleared on success.
@@ -635,7 +657,7 @@ public sealed class SystemVmReconciler : BackgroundService
 
                 // Clear on failure — reality stays None so the next cycle retries.
                 _outstanding.Clear(obligationRole);
-                return;
+                return null;
             }
 
             _logger.LogInformation(
@@ -647,6 +669,7 @@ public sealed class SystemVmReconciler : BackgroundService
             {
                 await SetVmServicesAsync(vmId, template.Services, ct);
             }
+            return vmId;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -655,6 +678,7 @@ public sealed class SystemVmReconciler : BackgroundService
                 obligationRole);
             // Clear on exception — reality stays None so the next cycle retries.
             _outstanding.Clear(obligationRole);
+            return null;
         }
     }
 
@@ -677,7 +701,7 @@ public sealed class SystemVmReconciler : BackgroundService
     {
         try
         {
-            var vm = _vmManager.GetAllVms().FirstOrDefault(v => v.VmId == vmId);
+            var vm = await _vmManager.GetVmAsync(vmId, ct);
             if (vm is null)
             {
                 _logger.LogWarning(

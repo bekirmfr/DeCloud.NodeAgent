@@ -2480,6 +2480,51 @@ cmd_vm_reboot() {
     fi
 }
 
+# Update this node's system VMs (relay, DHT, block store) to the newest version.
+cmd_system_vms_update() {
+    check_root
+    if ! check_service_running; then
+        log_error "The node agent is not running"
+        exit $EXIT_ERROR
+    fi
+    if [[ ! -f "$CONFIG_DIR/logged-out" ]]; then
+        log_error "The node is logged in. System VMs are only updated during maintenance."
+        echo "  Run: sudo $SCRIPT_NAME logout"
+        exit $EXIT_ERROR
+    fi
+
+    # Refused when an update already runs. Then follow that one.
+    if api_post "/api/system-vms/update" "{}" >/dev/null; then
+        log_info "Updating the system VMs. Customers' VMs keep running. This takes a few minutes."
+    elif [[ $(api_get "/api/system-vms/update" | jq -r '.running') == "true" ]]; then
+        log_info "Following the update that already runs."
+    else
+        log_error "The node agent did not start the update. See: sudo $SCRIPT_NAME logs"
+        exit $EXIT_ERROR
+    fi
+
+    local update shown=0 lines failures=0
+    while true; do
+        if update=$(api_get "/api/system-vms/update"); then
+            failures=0
+            lines=$(echo "$update" | jq '.progress | length')
+            (( lines > shown )) && echo "$update" | jq -r --argjson from "$shown" '.progress[$from:][] | "  " + .'
+            shown=$lines
+            [[ $(echo "$update" | jq -r '.running') == "true" ]] || break
+        elif (( ++failures >= 10 )); then
+            log_error "The node agent doesn't answer any more. See: sudo $SCRIPT_NAME logs"
+            exit $EXIT_ERROR
+        fi
+        sleep 3
+    done
+
+    if [[ $(echo "$update" | jq -r '.failed') == "true" ]]; then
+        log_error "The update stopped. The node stays logged out."
+        exit $EXIT_ERROR
+    fi
+    log_success "Done. Take new VMs again with: sudo $SCRIPT_NAME login"
+}
+
 cmd_vm_drain() {
     echo ""
     echo -e "${YELLOW}[NOT YET IMPLEMENTED]${NC} VM drain"
@@ -3253,6 +3298,7 @@ ${BOLD}NODE LIFECYCLE:${NC}
     register                Register node with wallet signature (first time or re-register)
     login                   Resume scheduling (lightweight, no wallet needed)
     logout                  Pause scheduling (credentials preserved, VMs keep running)
+    system-vms update       Update relay, DHT and block store VMs (only while logged out)
     settings                Show current node settings (settings.json)
     configure [options]     Update node settings (locality/resources require logout first)
       --country <CC>          ISO 3166-1 alpha-2 country code
@@ -3507,6 +3553,13 @@ main() {
                     exit $EXIT_USAGE
                     ;;
             esac
+            ;;
+        system-vms)
+            if [[ "${1:-}" != "update" || $# -ne 1 ]]; then
+                log_error "Usage: $SCRIPT_NAME system-vms update"
+                exit $EXIT_USAGE
+            fi
+            cmd_system_vms_update
             ;;
         start)        cmd_start      "$@" ;;
         stop)         cmd_stop       "$@" ;;

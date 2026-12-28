@@ -126,6 +126,7 @@ public class SystemVmCallerTests
         };
         var vms = new Mock<IVmManager>();
         vms.Setup(v => v.GetAllVms(null, null)).Returns(systemVm is null ? [customer] : [customer, systemVm]);
+        vms.Setup(v => v.GetSetAsideVms()).Returns([]);
         vms.Setup(v => v.GetVmIpAddressAsync("system-vm", It.IsAny<CancellationToken>())).ReturnsAsync(leasedIp);
         return new SystemVmService(
             vms.Object, Mock.Of<IObligationStateService>(), Mock.Of<ICommandExecutor>(),

@@ -29,6 +29,9 @@ public interface IQmpClient
     /// </summary>
     Task<string?> GetPrimaryDriveNodeAsync(string vmId, CancellationToken ct = default);
 
+    /// <summary>The same for another virtio disk: 0 is vda, 1 is vdb.</summary>
+    Task<string?> GetDriveNodeAsync(string vmId, int index, CancellationToken ct = default);
+
     /// <summary>
     /// Phase J: Atomically redirect the VM's write path to a new qcow2
     /// overlay at <paramref name="snapshotPath"/>, making the current disk

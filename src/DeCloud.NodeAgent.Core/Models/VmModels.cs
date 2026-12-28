@@ -184,6 +184,19 @@ public class VmInstance
     /// made for a VM that is moving to another node. Not persisted: LazysyncDaemon knows it.
     /// </summary>
     public int? StoppedVersion { get; set; }
+    /// <summary>
+    /// A second VM of a system VM's role, only during an update: the new one until it takes
+    /// over, then the old one until the new one has proved healthy. It doesn't count as the
+    /// role's VM, so IVmManager lists it only in GetSetAsideVms. A label, so that it outlives
+    /// a restart of the agent.
+    /// </summary>
+    public bool IsSetAside => Spec.Labels?.ContainsKey(SetAsideLabel) == true;
+    public const string SetAsideLabel = "system-vm-set-aside";
+    /// <summary>
+    /// A VM set aside asked for the identity of its role and was told to wait: it has
+    /// booted, and its program runs. Not persisted.
+    /// </summary>
+    public bool AskedForIdentity { get; set; }
     public VmSpec Spec { get; set; } = new();
 
     /// <summary>

@@ -97,7 +97,14 @@ public sealed class SystemVmService : ISystemVmService
             return false;
         }
 
-        return ip.Split('/')[0].Trim() == callerIp;
+        if (ip.Split('/')[0].Trim() == callerIp) return true;
+
+        foreach (var waiting in _vmManager.GetSetAsideVms().Where(v => v.Spec.Role == vmRole))
+        {
+            if (await _vmManager.GetVmIpAddressAsync(waiting.VmId, ct) == callerIp)
+                waiting.AskedForIdentity = true;
+        }
+        return false;
     }
 
     public string? GetDashboardBaseUrl(string role)

@@ -336,6 +336,7 @@ builder.Services.AddHostedService<SystemVmWatchdogService>();
 // =====================================================
 builder.Services.AddSingleton<IIntentComputation, IntentComputation>();
 builder.Services.AddSingleton<IOutstandingCommands, OutstandingCommands>();
+builder.Services.AddSingleton<SystemVmUpdater>();
 builder.Services.AddHostedService<SystemVmReconciler>();
 
 // Reconcile port forwarding rules on startup (Smart Port Allocation)
