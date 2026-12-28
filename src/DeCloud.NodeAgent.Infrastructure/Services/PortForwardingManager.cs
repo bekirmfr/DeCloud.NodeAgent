@@ -635,6 +635,18 @@ public class PortForwardingManager : IPortForwardingManager
                 _logger.LogInformation("✓ Created iptables chain {Chain}", CHAIN_NAME);
             }
         }
+
+        // A customer VM can also call an opened port of another VM on this node. It must see
+        // the host as the caller: VMs can't answer each other directly.
+        const string throughHost = "POSTROUTING -s 192.168.122.0/24 -d 192.168.122.0/24 " +
+                                   "-m conntrack --ctstate DNAT -j MASQUERADE";
+        result = await _executor.ExecuteAsync("iptables", $"-t nat -C {throughHost}", ct);
+        if (!result.Success)
+        {
+            result = await _executor.ExecuteAsync("iptables", $"-t nat -I {throughHost}", ct);
+            if (!result.Success)
+                _logger.LogWarning("VMs on this node can't call each other's opened ports: {Error}", result.StandardError);
+        }
     }
 
     /// <summary>
