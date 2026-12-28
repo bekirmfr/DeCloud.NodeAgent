@@ -29,6 +29,14 @@ public interface ISystemVmService
     VmInstance? GetRunningVm(string role);
 
     /// <summary>
+    /// Whether <paramref name="callerIp"/> is the address of the role's running (or
+    /// booting) VM on this node. Customers' VMs are on the same bridge, so what is
+    /// meant for a system VM must not go to anyone else. False when it can't be told:
+    /// no such VM, or its address is not known yet.
+    /// </summary>
+    Task<bool> IsSystemVmAsync(string role, string callerIp, CancellationToken ct = default);
+
+    /// <summary>
     /// Build the dashboard base URL for a role's running VM.
     /// Returns null if the VM is not running.
     /// Example: "http://192.168.122.168:8080"

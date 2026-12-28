@@ -1,5 +1,6 @@
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.NodeAgent.Core.Interfaces.SystemVm;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.CloudInit;
@@ -72,7 +73,7 @@ public class ObligationStateController : ControllerBase
     private readonly INodeRelayConfigProvider _relayConfigProvider;
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly IPortForwardingManager _portForwardingManager;
-    private readonly IVmManager _vmManager;
+    private readonly ISystemVmService _systemVmService;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<ObligationStateController> _logger;
 
@@ -89,7 +90,7 @@ public class ObligationStateController : ControllerBase
         INodeRelayConfigProvider relayConfigProvider,
         IOrchestratorClient orchestratorClient,
         IPortForwardingManager portForwardingManager,
-        IVmManager vmManager,
+        ISystemVmService systemVmService,
         IHttpClientFactory httpClientFactory,
         ILogger<ObligationStateController> logger)
     {
@@ -97,7 +98,7 @@ public class ObligationStateController : ControllerBase
         _relayConfigProvider = relayConfigProvider;
         _orchestratorClient = orchestratorClient;
         _portForwardingManager = portForwardingManager;
-        _vmManager = vmManager;
+        _systemVmService = systemVmService;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
@@ -197,9 +198,14 @@ public class ObligationStateController : ControllerBase
         }
 
         // Layer 3: caller-IP-to-role binding — only the assigned system VM may read its own keys
-        if (!await EnforceRoleBinding(canonical, callerIp, ct))
+        if (!await _systemVmService.IsSystemVmAsync(canonical, callerIp, ct))
+        {
+            _logger.LogWarning(
+                "GetState [{Role}]: refused {Ip} — not known to be this node's {Role} VM",
+                canonical, callerIp, canonical);
             return StatusCode(403,
                 $"Forbidden: caller IP {callerIp} is not known to be the {canonical} VM of this node.");
+        }
 
         var stateJson = await _obligationState.GetStateJsonAsync(canonical, ct);
 
@@ -263,58 +269,6 @@ public class ObligationStateController : ControllerBase
     // ----------------------------------------------------------------
     // Private helpers
     // ----------------------------------------------------------------
-
-    /// <summary>
-    /// Layer 3 enforcement: verifies the caller's IP matches the IP of the
-    /// system VM currently assigned to <paramref name="role"/> on this node.
-    ///
-    /// Refuses whenever that can't be verified: no running VM for the role, or
-    /// its IP is neither in the spec nor in the DHCP leases yet.
-    /// </summary>
-    private async Task<bool> EnforceRoleBinding(
-        string role, string callerIp, CancellationToken ct)
-    {
-        if (!ObligationStateService.ObligationToVmRole.TryGetValue(role, out var expectedRole))
-            return false;
-
-        var systemVm = _vmManager.GetAllVms()
-            .FirstOrDefault(v =>
-                v.Spec.Role == expectedRole &&
-                v.Status is VmStatus.Running or VmStatus.Provisioning);
-
-        if (systemVm is null)
-        {
-            _logger.LogInformation(
-                "GetState [{Role}]: refused {Ip} — no running system VM for this role",
-                role, callerIp);
-            return false;
-        }
-
-        // Prefer cached IP on spec; fall back to live DHCP query
-        var assignedIp = systemVm.Spec.IpAddress;
-        if (string.IsNullOrWhiteSpace(assignedIp))
-            assignedIp = await _vmManager.GetVmIpAddressAsync(systemVm.VmId, ct);
-
-        if (string.IsNullOrWhiteSpace(assignedIp))
-        {
-            _logger.LogInformation(
-                "GetState [{Role}]: refused {Ip} — IP of system VM {VmId} not known yet",
-                role, callerIp, systemVm.VmId[..8]);
-            return false;
-        }
-
-        var assignedBare = assignedIp.Split('/')[0].Trim();
-        if (!string.Equals(assignedBare, callerIp, StringComparison.OrdinalIgnoreCase))
-        {
-            _logger.LogWarning(
-                "GetState [{Role}]: REJECTED — caller {CallerIp} does not match " +
-                "assigned VM {VmId} IP {AssignedIp}. Possible tenant VM exfil attempt.",
-                role, callerIp, systemVm.VmId[..8], assignedBare);
-            return false;
-        }
-
-        return true;
-    }
 
     /// <summary>
     /// Validates that the caller's remote IP is within the virbr0 subnet

@@ -1,6 +1,8 @@
 using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.NodeAgent.Core.Interfaces.SystemVm;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.CloudInit;
+using DeCloud.Shared.Models;
 using Microsoft.AspNetCore.Mvc;
 using System.Net.Sockets;
 using System.Text;
@@ -19,6 +21,9 @@ namespace DeCloud.NodeAgent.Controllers;
 ///
 /// For CGNAT nodes (no local relay), the NodeAgent reaches the relay through
 /// the host's WireGuard tunnel at the relay's gateway IP (10.20.x.254).
+///
+/// Only this node's DHT and block store VMs may enroll: the relay gives a new peer
+/// any address of its network, also one that another node has.
 /// </summary>
 [AllowCallers(AgentCaller.Bridge)]
 [ApiController]
@@ -29,6 +34,7 @@ public class WgMeshEnrollController : ControllerBase
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IObligationStateService _obligationState;
     private readonly INodeRelayConfigProvider _relayConfigProvider;
+    private readonly ISystemVmService _systemVmService;
     private readonly ILogger<WgMeshEnrollController> _logger;
 
     public WgMeshEnrollController(
@@ -36,12 +42,14 @@ public class WgMeshEnrollController : ControllerBase
         IHttpClientFactory httpClientFactory,
         IObligationStateService obligationState,
         INodeRelayConfigProvider relayConfigProvider,
+        ISystemVmService systemVmService,
         ILogger<WgMeshEnrollController> logger)
     {
         _portForwardingManager = portForwardingManager;
         _httpClientFactory = httpClientFactory;
         _obligationState = obligationState;
         _relayConfigProvider = relayConfigProvider;
+        _systemVmService = systemVmService;
         _logger = logger;
     }
 
@@ -50,6 +58,14 @@ public class WgMeshEnrollController : ControllerBase
         [FromBody] WgMeshEnrollRequest request,
         CancellationToken ct)
     {
+        var callerIp = HttpContext.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "unknown";
+        if (!await _systemVmService.IsSystemVmAsync(ObligationRole.Dht, callerIp, ct) &&
+            !await _systemVmService.IsSystemVmAsync(ObligationRole.BlockStore, callerIp, ct))
+        {
+            _logger.LogWarning("WG mesh enrollment refused: {Ip} is not a system VM of this node", callerIp);
+            return StatusCode(403, new { error = "Only this node's system VMs may join the relay mesh" });
+        }
+
         if (string.IsNullOrEmpty(request.PublicKey) ||
             string.IsNullOrEmpty(request.AllowedIps))
         {
