@@ -40,7 +40,7 @@ public class ObligationEnvironmentTests
     private static Task<IActionResult> Ask(NodeRelayConfig? relay)
     {
         var states = new Mock<IObligationStateService>();
-        states.Setup(s => s.GetSystemTemplateJsonAsync("blockstore", It.IsAny<CancellationToken>())).ReturnsAsync(Template);
+        states.Setup(s => s.GetTemplateInUseJsonAsync("blockstore", It.IsAny<CancellationToken>())).ReturnsAsync(Template);
         var relays = new Mock<INodeRelayConfigProvider>();
         relays.Setup(r => r.TryGetAsync("blockstore", It.IsAny<CancellationToken>())).ReturnsAsync(relay);
 

@@ -101,7 +101,7 @@ public class ObligationEnvironmentController : ControllerBase
         }
 
         // Load the system template from SQLite to get the Variables declaration.
-        var templateJson = await _obligationState.GetSystemTemplateJsonAsync(role, ct);
+        var templateJson = await _obligationState.GetTemplateInUseJsonAsync(role, ct);
         if (templateJson is null)
         {
             _logger.LogDebug(

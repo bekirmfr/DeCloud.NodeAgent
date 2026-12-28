@@ -1778,8 +1778,8 @@ cmd_status() {
                 # "<rolename>-" name prefix is the reliable join. VM run state is the
                 # integer .status field (3 = Running), not .state.
                 obl_vms=$(api_get "/api/vms" 2>/dev/null || echo "")
-                local role_name status_name vm_id fail_count state_ver last_error
-                while IFS=$'\t' read -r role_name status_name vm_id fail_count state_ver last_error; do
+                local role_name status_name fail_count state_ver update_waiting last_error
+                while IFS=$'\t' read -r role_name status_name fail_count state_ver update_waiting last_error; do
                     [[ -z "$role_name" ]] && continue
 
                     local deployed running=false vm_state role_lc
@@ -1805,12 +1805,13 @@ cmd_status() {
                         log_warn "$role_name — assigned: ${status_name:-Unknown}, deployed: $deployed"
                     fi
 
+                    [[ "$update_waiting" == "true" ]] && echo "    Update ready"
                     [[ "$state_ver" == "0" ]] && echo "    Identity state: not yet provisioned"
                     if [[ "${fail_count:-0}" =~ ^[0-9]+$ ]] && (( fail_count > 0 )); then
                         echo "    Failures: $fail_count${last_error:+ — $last_error}"
                     fi
                 done < <(echo "$obl" | jq -r \
-                    '.obligations[] | [.roleName, .statusName, (.vmId // ""), (.failureCount // 0), (.stateVersion // 0), (.lastError // "")] | @tsv' \
+                    '.obligations[] | [.roleName, .statusName, (.failureCount // 0), (.stateVersion // 0), (.updateWaiting // false), (.lastError // "")] | @tsv' \
                     2>/dev/null)
             else
                 echo "  None assigned"

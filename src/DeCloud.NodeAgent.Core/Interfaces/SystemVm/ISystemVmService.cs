@@ -73,6 +73,19 @@ public interface ISystemVmService
     /// </summary>
     Task<Dictionary<string, int>> GetTemplateRevisionsAsync(CancellationToken ct = default);
 
+    /// <summary>VM label with the template revision that the VM was created from.</summary>
+    const string RevisionLabel = "system-vm-revision";
+
+    /// <summary>
+    /// The template revision that this VM was created from, or null if unknown.
+    /// </summary>
+    int? GetTemplateRevision(string vmId);
+
+    /// <summary>
+    /// Whether a newer version than the one that the role's VM runs with has been received.
+    /// </summary>
+    Task<bool> IsUpdateWaitingAsync(string role, CancellationToken ct = default);
+
     /// <summary>
     /// Capture the VM's last log lines (at most 8 KB) before it is deleted: the
     /// systemd journal from inside the VM, or else the end of its console log on

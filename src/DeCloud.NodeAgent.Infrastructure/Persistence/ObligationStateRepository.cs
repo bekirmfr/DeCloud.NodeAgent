@@ -8,15 +8,17 @@ namespace DeCloud.NodeAgent.Infrastructure.Persistence;
 /// <summary>
 /// SQLite-backed store for all node-agent obligation data.
 ///
-/// Three tables in one file (<c>obligation-state.db</c>):
+/// Four tables in one file (<c>obligation-state.db</c>):
 ///
 /// <code>
 /// obligation_state   — identity blobs (private keys, versioned)
 /// obligation         — which roles to run + dependency lists
-/// system_template    — deployment specs (cloud-init, artifacts, resource spec)
+/// system_template    — deployment specs (cloud-init, artifacts, resource spec),
+///                      the newest received from the orchestrator
+/// system_template_in_use — the deployment spec that a VM last ran healthily with
 /// </code>
 ///
-/// All three tables follow the same role-keyed pattern.
+/// All tables follow the same role-keyed pattern.
 /// <c>system_template</c> mirrors <c>obligation_state</c> but carries a
 /// <c>revision</c> (int) rather than <c>version</c> to distinguish template
 /// monotonic counters from identity state monotonic counters.
@@ -89,9 +91,16 @@ public sealed class ObligationStateRepository : IDisposable
                 revision      INTEGER NOT NULL,
                 template_id   TEXT,
                 updated_at    TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS system_template_in_use (
+                role          TEXT PRIMARY KEY,
+                template_json TEXT NOT NULL,
+                revision      INTEGER NOT NULL,
+                updated_at    TEXT NOT NULL
             );";
         cmd.ExecuteNonQuery();
-        _logger.LogDebug("obligation_state, obligation, and system_template tables ready");
+        _logger.LogDebug("obligation tables ready");
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -300,6 +309,55 @@ public sealed class ObligationStateRepository : IDisposable
     {
         await _lock.WaitAsync(ct);
         try { return await GetSystemTemplateRevisionInternalAsync(role); }
+        finally { _lock.Release(); }
+    }
+
+    /// <summary>
+    /// Keep the received template as the one in use, if it still has this revision.
+    /// Returns <c>true</c> if that changed the template in use.
+    /// </summary>
+    public async Task<bool> SetTemplateInUseAsync(
+        string role, int revision, CancellationToken ct = default)
+    {
+        await _lock.WaitAsync(ct);
+        try
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = @"
+                INSERT INTO system_template_in_use (role, template_json, revision, updated_at)
+                SELECT role, template_json, revision, @at FROM system_template
+                WHERE role = @role AND revision = @revision
+                ON CONFLICT(role) DO UPDATE SET
+                    template_json = excluded.template_json,
+                    revision      = excluded.revision,
+                    updated_at    = excluded.updated_at
+                WHERE system_template_in_use.revision <> excluded.revision;";
+            cmd.Parameters.AddWithValue("@role", role);
+            cmd.Parameters.AddWithValue("@revision", revision);
+            cmd.Parameters.AddWithValue("@at", DateTime.UtcNow.ToString("O"));
+            return await cmd.ExecuteNonQueryAsync(ct) > 0;
+        }
+        finally { _lock.Release(); }
+    }
+
+    /// <summary>
+    /// Raw JSON of the template in use, or of the received one while no VM has run
+    /// healthily yet, or <c>null</c>.
+    /// </summary>
+    public async Task<string?> GetTemplateInUseJsonAsync(
+        string role, CancellationToken ct = default)
+    {
+        await _lock.WaitAsync(ct);
+        try
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = @"
+                SELECT COALESCE(
+                    (SELECT template_json FROM system_template_in_use WHERE role = @role),
+                    (SELECT template_json FROM system_template WHERE role = @role));";
+            cmd.Parameters.AddWithValue("@role", role);
+            return await cmd.ExecuteScalarAsync(ct) as string;
+        }
         finally { _lock.Release(); }
     }
 
