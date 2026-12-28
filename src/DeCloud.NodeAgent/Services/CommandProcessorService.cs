@@ -47,6 +47,14 @@ public class CommandProcessorService : BackgroundService
     /// </summary>
     private readonly ConcurrentDictionary<string, string> _assignedGpus = new();
 
+    /// <summary>
+    /// VMs that are being created, with the last command that waits for the creation, and
+    /// what each will need. Creating one can take hours on a slow line, so commands for other
+    /// VMs don't wait for it, and a deletion ends it.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, Task> _creations = new();
+    private readonly ConcurrentDictionary<string, (VmSpec Spec, CancellationTokenSource Stop)> _beingCreated = new();
+
     // Default base image URLs (fallback)
     private static readonly Dictionary<string, string> ImageUrls = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -205,7 +213,7 @@ public class CommandProcessorService : BackgroundService
     /// <summary>
     /// Process command with deduplication
     /// </summary>
-    private async Task ProcessCommandAsync(
+    internal async Task ProcessCommandAsync(
         PendingCommand command,
         HashSet<string> processedCommands,
         CancellationToken ct)
@@ -225,6 +233,57 @@ public class CommandProcessorService : BackgroundService
             "⚙️  Processing command {CommandId}: {Type}",
             command.CommandId, command.Type);
 
+        var vmId = VmIdOf(command);
+        if (command.Type == NodeCommandType.CreateVm && vmId != null && !_creations.ContainsKey(vmId))
+        {
+            // Other commands wait until it is clear that the VM fits here, and beside which others.
+            var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            KeepInOrder(vmId, RunAndAnswerAsync(command, async () =>
+            {
+                try { return (await HandleCreateVmAsync(command.Payload, accepted, ct), null); }
+                finally
+                {
+                    _beingCreated.TryRemove(vmId, out _);
+                    accepted.TrySetResult();
+                }
+            }, ct));
+            await accepted.Task;
+            return;
+        }
+        if (vmId != null && _creations.TryGetValue(vmId, out var creation))
+        {
+            if (command.Type == NodeCommandType.DeleteVm && _beingCreated.TryRemove(vmId, out var unwanted))
+                unwanted.Stop.Cancel();
+            KeepInOrder(vmId, creation.ContinueWith(
+                _ => RunCommandAsync(command, ct), CancellationToken.None,
+                TaskContinuationOptions.None, TaskScheduler.Default).Unwrap());
+            return;
+        }
+
+        await RunCommandAsync(command, ct);
+    }
+
+    private void KeepInOrder(string vmId, Task last)
+    {
+        _creations[vmId] = last;
+        last.ContinueWith(_ => _creations.TryRemove(new(vmId, last)), TaskScheduler.Default);
+    }
+
+    private static string? VmIdOf(PendingCommand command)
+    {
+        try
+        {
+            using var payload = JsonDocument.Parse(command.Payload);
+            return GetStringProperty(payload.RootElement, "vmId", "VmId");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null; // the command itself says what is wrong with it
+        }
+    }
+
+    private async Task RunCommandAsync(PendingCommand command, CancellationToken ct)
+    {
         if (command.Type == NodeCommandType.RestartVm)
         {
             // The answer waits until the VM has booted again. Other commands don't wait for
@@ -277,7 +336,7 @@ public class CommandProcessorService : BackgroundService
         switch (command.Type)
         {
             case NodeCommandType.CreateVm:
-                return (await HandleCreateVmAsync(command.Payload, ct), null);
+                return (await HandleCreateVmAsync(command.Payload, new TaskCompletionSource(), ct), null);
 
             case NodeCommandType.StartVm:
                 return (await HandleStartVmAsync(command.Payload, ct), null);
@@ -343,7 +402,8 @@ public class CommandProcessorService : BackgroundService
         }
     }
 
-    private async Task<bool> HandleCreateVmAsync(string payload, CancellationToken ct)
+    /// <param name="accepted">Set once the VM has its place here and only its creation is left.</param>
+    private async Task<bool> HandleCreateVmAsync(string payload, TaskCompletionSource accepted, CancellationToken ct)
     {
         // ========================================
         // INITIALIZATION CHECK
@@ -452,6 +512,13 @@ public class CommandProcessorService : BackgroundService
             var duplicate = existingVms.FirstOrDefault(v =>
                 v.Name == name && v.VmId != vmId &&
                 v.Status is not (VmStatus.Deleted or VmStatus.Error));
+            if (_beingCreated.Values.FirstOrDefault(c => c.Spec.Name == name && c.Spec.Id != vmId).Spec is { } sameName)
+            {
+                _logger.LogWarning(
+                    "Rejecting duplicate {VmRole} VM {VmId} — {ExistingVmId} with the same name is being created",
+                    vmSpec.Role, vmId, sameName.Id);
+                return true;
+            }
             if (duplicate != null)
             {
                 _logger.LogWarning(
@@ -469,8 +536,10 @@ public class CommandProcessorService : BackgroundService
         {
             var memory = await _resourceDiscovery.GetMemoryInfoAsync(ct);
             var refusal = VmRoomCheck.Refuse(
-                freeMemory: memory.AvailableBytes,
-                freeDisk: _resourceDiscovery.GetFreeDiskBytes(_libvirtOptions.VmStoragePath),
+                // The host doesn't miss yet what the VMs being created will take.
+                freeMemory: memory.AvailableBytes - _beingCreated.Values.Sum(c => c.Spec.MemoryBytes),
+                freeDisk: _resourceDiscovery.GetFreeDiskBytes(_libvirtOptions.VmStoragePath)
+                    - _beingCreated.Values.Sum(c => c.Spec.DiskBytes),
                 vmMemory: vmSpec.MemoryBytes,
                 vmDisk: vmSpec.DiskBytes,
                 memoryMargin: (_nodeState.SchedulingConfig?.MinFreeMemoryMb ?? 256) * 1024 * 1024);
@@ -565,10 +634,14 @@ public class CommandProcessorService : BackgroundService
                 vmId, vmSpec.CloudInitUserData.Length);
         }
 
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _beingCreated[vmId] = (vmSpec, stop);
+        accepted.TrySetResult();
+
         // Dispatch via unified pipeline (P2.5). Pipeline owns prefetch +
         // binary verification + manager routing. We still need a reference
         // to the chosen manager for the post-create services lookup below.
-        var result = await _pipeline.DeployAsync(vmSpec, req.Artifacts, password, ct);
+        var result = await _pipeline.DeployAsync(vmSpec, req.Artifacts, password, stop.Token);
 
         // Parse service definitions from orchestrator payload.
         // Manager lookup mirrors the pipeline's internal routing; we cannot

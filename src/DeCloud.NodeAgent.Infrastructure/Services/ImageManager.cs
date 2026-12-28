@@ -10,7 +10,6 @@ public class ImageManagerOptions
 {
     public string CachePath { get; set; } = "/var/lib/decloud/images";
     public string VmStoragePath { get; set; } = "/var/lib/decloud/vms";
-    public TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromMinutes(30);
 }
 
 /// <summary>
@@ -53,16 +52,18 @@ public class ImageManager : IImageManager
     private readonly ImageManagerOptions _options;
     private readonly SemaphoreSlim _downloadLock = new(3); // Max 3 concurrent downloads
     private readonly ConcurrentDictionary<string, ImageDownloadProgress> _activeDownloads = new();
-    // Maps imageUrl → vmId so the download loop can update by vmId
-    private readonly ConcurrentDictionary<string, string> _downloadVmMap = new();
+    // Two new VMs with the same image: the second one waits for the download of the first.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _imageLocks = new();
 
     public IReadOnlyDictionary<string, ImageDownloadProgress> ActiveDownloads => _activeDownloads;
 
     public void TrackDownload(string vmId, string imageUrl)
     {
-        _downloadVmMap[imageUrl] = vmId;
         _activeDownloads[vmId] = new ImageDownloadProgress(vmId, imageUrl, 0, 0, 0);
     }
+
+    private IEnumerable<string> VmsWaitingFor(string imageUrl) =>
+        _activeDownloads.Values.Where(d => d.ImageUrl == imageUrl).Select(d => d.VmId);
 
     public ImageManager(
         ICommandExecutor executor,
@@ -84,6 +85,24 @@ public class ImageManager : IImageManager
     {
         if (string.IsNullOrWhiteSpace(imageUrl))
             throw new ArgumentException("imageUrl is required", nameof(imageUrl));
+
+        var imageLock = _imageLocks.GetOrAdd(imageUrl, _ => new SemaphoreSlim(1, 1));
+        await imageLock.WaitAsync(ct);
+        try
+        {
+            return await FindOrDownloadAsync(imageUrl, expectedHash, ct);
+        }
+        finally
+        {
+            foreach (var vmId in VmsWaitingFor(imageUrl))
+                _activeDownloads.TryRemove(vmId, out _);
+            imageLock.Release();
+        }
+    }
+
+    private async Task<EnsureImageResult> FindOrDownloadAsync(
+        string imageUrl, string expectedHash, CancellationToken ct)
+    {
 
         var normalisedExpected = NormaliseHash(expectedHash);
 
@@ -374,51 +393,18 @@ public class ImageManager : IImageManager
 
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(_options.DownloadTimeout);
-
-            using var response = await _httpClient.GetAsync(
-                imageUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-            response.EnsureSuccessStatusCode();
-
-            var totalBytes = response.Content.Headers.ContentLength ?? 0;
-
-            string computedHash;
-            await using (var contentStream = await response.Content.ReadAsStreamAsync(cts.Token))
-            await using (var fileStream = new FileStream(
-                tempPath, FileMode.Create, FileAccess.Write,
-                FileShare.None, bufferSize: 81920, useAsync: true))
-            using (var sha = SHA256.Create())
-            using (var cryptoStream = new CryptoStream(
-                contentStream, sha, CryptoStreamMode.Read))
-            {
-                var buffer = new byte[81920];
-                var downloadedBytes = 0L;
-                var lastLogTime = DateTime.UtcNow;
-                int bytesRead;
-
-                while ((bytesRead = await cryptoStream.ReadAsync(
-                    buffer.AsMemory(0, buffer.Length), cts.Token)) > 0)
+            var lastLogTime = DateTime.UtcNow;
+            var computedHash = await PatientDownload.ToFileAsync(_httpClient, imageUrl, tempPath, _logger, ct,
+                progress: (downloadedBytes, totalBytes) =>
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cts.Token);
-                    downloadedBytes += bytesRead;
-
-                    // Update progress tracking (every iteration for responsive UI)
-                    if (_downloadVmMap.TryGetValue(imageUrl, out var trackingVmId))
-                    {
-                        var pct = totalBytes > 0
-                            ? (int)(downloadedBytes * 100 / totalBytes)
-                            : 0;
-                        _activeDownloads[trackingVmId] = new ImageDownloadProgress(
-                            trackingVmId, imageUrl, downloadedBytes, totalBytes, pct);
-                    }
+                    var percent = totalBytes > 0 ? (double)downloadedBytes / totalBytes * 100 : 0;
+                    foreach (var vmId in VmsWaitingFor(imageUrl))
+                        _activeDownloads[vmId] = new ImageDownloadProgress(
+                            vmId, imageUrl, downloadedBytes, totalBytes, (int)percent);
 
                     // Log progress every 10 seconds
                     if ((DateTime.UtcNow - lastLogTime).TotalSeconds >= 10)
                     {
-                        var percent = totalBytes > 0
-                            ? (double)downloadedBytes / totalBytes * 100
-                            : 0;
                         _logger.LogInformation(
                             "Download progress: {Downloaded}MB / {Total}MB ({Percent:F1}%)",
                             downloadedBytes / 1024 / 1024,
@@ -426,11 +412,7 @@ public class ImageManager : IImageManager
                             percent);
                         lastLogTime = DateTime.UtcNow;
                     }
-                }
-
-                await fileStream.FlushAsync(cts.Token);
-                computedHash = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
-            }
+                });
 
             // Strict mode: enforce hash match.
             if (!string.IsNullOrEmpty(expectedHash) &&
@@ -465,17 +447,11 @@ public class ImageManager : IImageManager
                 "Download complete: {Path} (sha256={Sha256})",
                 finalPath, computedHash[..16]);
 
-            // Clean up progress tracking
-            if (_downloadVmMap.TryRemove(imageUrl, out var completedVmId))
-                _activeDownloads.TryRemove(completedVmId, out _);
-
             return (finalPath, computedHash);
         }
         catch
         {
             TryDelete(tempPath);
-            if (_downloadVmMap.TryRemove(imageUrl, out var failedVmId))
-                _activeDownloads.TryRemove(failedVmId, out _);
             throw;
         }
     }
