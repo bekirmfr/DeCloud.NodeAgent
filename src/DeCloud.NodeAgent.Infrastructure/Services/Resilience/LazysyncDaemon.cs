@@ -426,19 +426,19 @@ public class LazysyncDaemon : BackgroundService
                 "VM {VmId}: snapshot taken — disk.qcow2 frozen, writes redirected to overlay node={Node}",
                 vm.VmId, newOverlayNode);
 
-            // Steps 2-7. disk.qcow2 does not change until the merge, so it is read where it is.
+            // Steps 2-6. disk.qcow2 does not change until the merge, so it is read where it is.
             if (await MakeVersionAsync(vm, diskPath, state, blockstoreAddr, evenIfSame: false, ct) is not { } version)
             {
                 _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
                 return;
             }
 
-            // Step 8: Merge overlay back into disk.qcow2, delete overlay file.
+            // Step 7: Merge overlay back into disk.qcow2, delete overlay file.
             // After this call: disk.qcow2 is self-contained and writable by QEMU.
             await MergeBackAsync(vm.VmId, diskPath);
             overlayMerged = true;
 
-            await KeepVersionAsync(vm, state, version, blockstoreAddr);
+            await KeepVersionAsync(vm, state, version, blockstoreAddr, ct);
         }
         finally
         {
@@ -485,7 +485,7 @@ public class LazysyncDaemon : BackgroundService
         if (state.StoppedDiskWrittenAt != written)
         {
             var version = await MakeVersionAsync(vm, diskPath, state, blockstoreAddr, evenIfSame: true, ct);
-            if (!await KeepVersionAsync(vm, state, version!, blockstoreAddr)) return; // the next round tries again
+            if (!await KeepVersionAsync(vm, state, version!, blockstoreAddr, ct)) return; // the next round tries again
             state.StoppedDiskWrittenAt = written;
             await SaveStateAsync(vm.VmId, state);
         }
@@ -507,12 +507,15 @@ public class LazysyncDaemon : BackgroundService
             vm.VmId, state, rootCid, changedCids: [], // the whole list goes with it anyway
             isSeeding: false, vm.Spec.ReplicationFactor, ct);
         if (state.Reported) // maybe under another number, which the block store has to know too
-            await KeepVersionAsync(vm, state, new NewVersion(rootCid, confirmedVersion, 0, 0), blockstoreAddr);
+        {
+            await SaveStateAsync(vm.VmId, state);
+            await TellBlockStoreAsync(vm, state, new NewVersion(rootCid, [], 0, false), confirmedVersion, blockstoreAddr);
+        }
     }
 
-    private record NewVersion(string RootCid, int? Confirmed, int Changed, int Zeroed);
+    private record NewVersion(string RootCid, List<string> ChangedCids, int Zeroed, bool IsFirst);
 
-    /// <summary>Steps 2-7. Returns null if the disk is the same as in the last version.</summary>
+    /// <summary>Steps 2-6. Returns null if the disk is the same as in the last version.</summary>
     private async Task<NewVersion?> MakeVersionAsync(
         VmInstance vm, string diskPath, LazysyncState state, string blockstoreAddr, bool evenIfSame, CancellationToken ct)
     {
@@ -550,35 +553,44 @@ public class LazysyncDaemon : BackgroundService
         state.TotalBytes = totalBytes;
         state.LastSyncAt = DateTime.UtcNow;
 
-        // Step 7: Report manifest to orchestrator
-        var rootCid = ComputeRootCid(state.Chunks);
-        var confirmedVersion = await RegisterVersionAsync(
-            vm.VmId, state, rootCid, changedChunks.Select(c => c.Cid).ToList(),
-            isSeeding, vm.Spec.ReplicationFactor, ct);
-        return new NewVersion(rootCid, confirmedVersion, changedChunks.Count, zeroedChunks.Count);
+        return new NewVersion(
+            ComputeRootCid(state.Chunks), changedChunks.Select(c => c.Cid).ToList(), zeroedChunks.Count, isSeeding);
     }
 
     /// <summary>
-    /// Steps 9 and 10. Not cut off when the agent stops. Returns whether the block store knows
-    /// the version now.
+    /// Steps 8 and 9. Returns whether the block store knows the version now.
     /// </summary>
-    private async Task<bool> KeepVersionAsync(VmInstance vm, LazysyncState state, NewVersion version, string blockstoreAddr)
+    private async Task<bool> KeepVersionAsync(
+        VmInstance vm, LazysyncState state, NewVersion version, string blockstoreAddr, CancellationToken ct)
     {
-        // Step 9: Persist state
+        // Step 8: Persist state and report the version to the orchestrator. Its list can take
+        // minutes on a slow line, so the VM's disk is whole again by now, and an agent that
+        // stops reports it when it is back.
+        state.Reported = false;
         await SaveStateAsync(vm.VmId, state);
+        var confirmed = await RegisterVersionAsync(
+            vm.VmId, state, version.RootCid, version.ChangedCids,
+            version.IsFirst, vm.Spec.ReplicationFactor, ct);
+        await SaveStateAsync(vm.VmId, state);
+        return await TellBlockStoreAsync(vm, state, version, confirmed, blockstoreAddr);
+    }
 
-        // Step 10: Tell the local block store which blocks this version uses. Only from
+    /// <summary>Not cut off when the agent stops.</summary>
+    private async Task<bool> TellBlockStoreAsync(
+        VmInstance vm, LazysyncState state, NewVersion version, int? confirmed, string blockstoreAddr)
+    {
+        // Step 9: Tell the local block store which blocks this version uses. Only from
         // this can the stores know what to copy and which blocks are outdated.
         // Not cut off when the agent stops: without this list the stores take the blocks
         // that are new in this version for outdated ones.
         // To the store, 0 copies means that nobody said: a moving VM without copies has one.
         var known = await NotifyBlockstoreManifestAsync(
-            blockstoreAddr, vm.VmId, version.RootCid, state, version.Confirmed, state.TotalBytes,
+            blockstoreAddr, vm.VmId, version.RootCid, state, confirmed, state.TotalBytes,
             Math.Max(1, vm.Spec.ReplicationFactor), CancellationToken.None);
 
         _logger.LogInformation(
             "VM {VmId}: lazysync v{Version} — {Changed} changed, {Zeroed} now zero / {Total} chunks, {Bytes} bytes",
-            vm.VmId, state.Version, version.Changed, version.Zeroed, state.Chunks.Count, state.TotalBytes);
+            vm.VmId, state.Version, version.ChangedCids.Count, version.Zeroed, state.Chunks.Count, state.TotalBytes);
         return known;
     }
 
