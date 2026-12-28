@@ -70,6 +70,36 @@ public sealed class SystemVmService : ISystemVmService
                 !string.IsNullOrEmpty(v.Spec.IpAddress));
     }
 
+    public async Task<bool> IsSystemVmAsync(string role, string callerIp, CancellationToken ct = default)
+    {
+        if (!ObligationStateService.ObligationToVmRole.TryGetValue(role, out var vmRole))
+            return false;
+
+        var vm = _vmManager.GetAllVms().FirstOrDefault(v =>
+            v.Spec.Role == vmRole &&
+            v.Status is Shared.Enums.VmStatus.Running or Shared.Enums.VmStatus.Provisioning);
+        if (vm is null)
+        {
+            _logger.LogInformation(
+                "Refused {Ip} as the {Role} VM — there is no running one", callerIp, role);
+            return false;
+        }
+
+        // A VM that just booted has a lease before its record has the address.
+        var ip = vm.Spec.IpAddress;
+        if (string.IsNullOrWhiteSpace(ip))
+            ip = await _vmManager.GetVmIpAddressAsync(vm.VmId, ct);
+        if (string.IsNullOrWhiteSpace(ip))
+        {
+            _logger.LogInformation(
+                "Refused {Ip} as the {Role} VM — the address of VM {VmId} is not known yet",
+                callerIp, role, vm.VmId);
+            return false;
+        }
+
+        return ip.Split('/')[0].Trim() == callerIp;
+    }
+
     public string? GetDashboardBaseUrl(string role)
     {
         var vm = GetRunningVm(role);
