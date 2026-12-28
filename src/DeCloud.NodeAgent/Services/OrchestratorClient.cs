@@ -1107,7 +1107,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             SettingsHash: heartbeat.SettingsHash,
             VmsListedAt: heartbeat.VmsListedAt,
             AgentTlsPort: _agentTls.Port,
-            AgentTlsCertificate: _agentTls.CertificateBase64
+            AgentTlsCertificate: _agentTls.CertificateBase64,
+            SystemVmUpdatesWaiting: await _systemVmService.GetUpdatesWaitingAsync(ct)
         );
     }
 

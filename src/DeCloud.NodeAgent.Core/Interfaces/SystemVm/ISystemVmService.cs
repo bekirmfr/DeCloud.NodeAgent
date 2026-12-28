@@ -86,6 +86,9 @@ public interface ISystemVmService
     /// </summary>
     Task<bool> IsUpdateWaitingAsync(string role, CancellationToken ct = default);
 
+    /// <summary>All roles for which <see cref="IsUpdateWaitingAsync"/> is true. Used in heartbeat payload.</summary>
+    Task<List<string>> GetUpdatesWaitingAsync(CancellationToken ct = default);
+
     /// <summary>
     /// Capture the VM's last log lines (at most 8 KB) before it is deleted: the
     /// systemd journal from inside the VM, or else the end of its console log on

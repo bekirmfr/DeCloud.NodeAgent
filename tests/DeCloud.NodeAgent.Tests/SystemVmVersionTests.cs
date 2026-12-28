@@ -121,11 +121,14 @@ public class SystemVmVersionTests : IDisposable
     {
         await RunVersion1("dht");
         Assert.False(await _systemVms.IsUpdateWaitingAsync("dht"));
+        Assert.Empty(await _systemVms.GetUpdatesWaitingAsync());
 
         await Receive("dht", 2);
         await _reconciler.RunCycleAsync(default);
         Assert.Equal(1, Running());
         Assert.True(await _systemVms.IsUpdateWaitingAsync("dht"));
+
+        Assert.Equal(["dht"], await _systemVms.GetUpdatesWaitingAsync());
 
         _vms.Clear();
         await _reconciler.RunCycleAsync(default);

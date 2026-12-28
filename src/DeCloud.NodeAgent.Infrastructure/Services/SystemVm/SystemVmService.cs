@@ -189,6 +189,14 @@ public sealed class SystemVmService : ISystemVmService
         && GetTemplateRevision(vm.VmId) is { } revision
         && await _obligationState.GetSystemTemplateRevisionAsync(role, ct) > revision;
 
+    public async Task<List<string>> GetUpdatesWaitingAsync(CancellationToken ct = default)
+    {
+        var waiting = new List<string>();
+        foreach (var role in (await GetTemplateRevisionsAsync(ct)).Keys)
+            if (await IsUpdateWaitingAsync(role, ct)) waiting.Add(role);
+        return waiting;
+    }
+
     // Keeps the VM record in SQLite small.
     private const int CrashLogMaxLength = 8192;
 
