@@ -55,7 +55,7 @@ public sealed record MatrixDecision(MatrixAction Action, string Reason);
 /// Fully autonomous — no orchestrator contact required.
 ///
 /// <b>IssueCreate:</b> reads the system template from local SQLite
-/// (<see cref="IObligationStateService.GetSystemTemplateJsonAsync"/>), verifies
+/// (<see cref="IObligationStateService.GetTemplateInUseJsonAsync"/>), verifies
 /// all artifacts are cached (<see cref="IArtifactCacheService"/>), builds a
 /// <see cref="VmSpec"/> and calls <see cref="IVmManager.CreateVmAsync"/> directly.
 /// Cloud-init identity state is NOT injected here — system VMs query
@@ -252,6 +252,12 @@ public sealed class SystemVmReconciler : BackgroundService
                 "SystemVmReconciler [{Role}]: VM {VmId} healthy — clearing pending Create shield",
                 role, pendingOrNull.VmId);
             pendingOrNull = null;
+        }
+
+        if (reality.State == Reality.Healthy &&
+            _systemVmService.GetTemplateRevision(reality.VmId!) is { } revision)
+        {
+            await _obligationState.SetTemplateInUseAsync(role, revision, ct);
         }
 
         var failingFor = TrackFailing(role, reality, DateTime.UtcNow);
@@ -463,7 +469,8 @@ public sealed class SystemVmReconciler : BackgroundService
     private async Task ActCreateAsync(string obligationRole, CancellationToken ct)
     {
         // ── 1. Fetch template ───────────────────────────────────────────
-        var templateJson = await _obligationState.GetSystemTemplateJsonAsync(obligationRole, ct);
+        // The one in use, not the newest: a repair must not change the version.
+        var templateJson = await _obligationState.GetTemplateInUseJsonAsync(obligationRole, ct);
         if (templateJson is null)
         {
             _logger.LogInformation(
@@ -578,7 +585,7 @@ public sealed class SystemVmReconciler : BackgroundService
                 //   Phase 4.1 removes those legacy substitution blocks entirely.
                 ["node-arch"] = arch,
                 ["system-vm-role"] = obligationRole,
-                ["system-vm-revision"] = template.Revision.ToString(),
+                [ISystemVmService.RevisionLabel] = template.Revision.ToString(),
                 // TODO (Phase 3 cleanup / BLOCKSTORE-FIX §6): replace Guid.NewGuid()
                 // above with obligation.VmId once NodeService.ReconcileNodeAsync stops
                 // pre-assigning VmIds and all three roles adopt the "node mints VmId,

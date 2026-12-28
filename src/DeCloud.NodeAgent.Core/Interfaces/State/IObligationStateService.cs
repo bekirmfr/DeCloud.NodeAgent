@@ -105,11 +105,24 @@ public interface IObligationStateService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Retrieve the raw system template JSON for a role.
+    /// Retrieve the raw JSON of the newest system template received for a role.
     /// Returns <c>null</c> if no template has been received yet (node not
     /// ready to self-deploy this role).
     /// </summary>
     Task<string?> GetSystemTemplateJsonAsync(string role, CancellationToken ct = default);
+
+    /// <summary>
+    /// Raw JSON of the template that the role's VM runs with, also while a newer one
+    /// waits: a repair brings back the same version. Until a VM of the role has been
+    /// healthy, this is the newest received. <c>null</c> if none was received yet.
+    /// </summary>
+    Task<string?> GetTemplateInUseJsonAsync(string role, CancellationToken ct = default);
+
+    /// <summary>
+    /// Record that a healthy VM of the role runs with this template revision. Does
+    /// nothing if a different one has been received since, because it is gone then.
+    /// </summary>
+    Task SetTemplateInUseAsync(string role, int revision, CancellationToken ct = default);
 
     /// <summary>
     /// Get the current stored revision for a role's system template (0 if absent).

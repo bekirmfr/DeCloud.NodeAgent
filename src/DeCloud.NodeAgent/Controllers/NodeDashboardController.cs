@@ -1,5 +1,6 @@
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.NodeAgent.Core.Interfaces.SystemVm;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
@@ -34,6 +35,7 @@ public class NodeDashboardController : ControllerBase
     private readonly VmRepository _vmRepository;
     private readonly PortMappingRepository _portMappingRepository;
     private readonly IObligationStateService _obligationStateService;
+    private readonly ISystemVmService _systemVmService;
     private readonly ILogger<NodeDashboardController> _logger;
 
     // Cached ingress base domain — fetched once from orchestrator, TTL 5 minutes
@@ -67,6 +69,7 @@ public class NodeDashboardController : ControllerBase
         PortMappingRepository portMappingRepository,
         IHttpClientFactory httpClientFactory,
         IObligationStateService obligationStateService,
+        ISystemVmService systemVmService,
         ILogger<NodeDashboardController> logger)
     {
         _executor = executor;
@@ -80,6 +83,7 @@ public class NodeDashboardController : ControllerBase
         _vmRepository = vmRepository;
         _portMappingRepository = portMappingRepository;
         _obligationStateService = obligationStateService;
+        _systemVmService = systemVmService;
         _logger = logger;
     }
 
@@ -324,8 +328,10 @@ public class NodeDashboardController : ControllerBase
                     };
 
                     Dictionary<string, object?>? stateData = null;
+                    var updateWaiting = false;
                     if (roleCanonical is not null)
                     {
+                        updateWaiting = await _systemVmService.IsUpdateWaitingAsync(roleCanonical, ct);
                         var stateJson = await _obligationStateService.GetStateJsonAsync(roleCanonical, ct);
                         stateData = SanitiseStateJson(stateJson);
                     }
@@ -345,6 +351,7 @@ public class NodeDashboardController : ControllerBase
                         currentBinaryVersion = o.CurrentBinaryVersion,
                         stateVersion = o.StateVersion,
                         stateData,
+                        updateWaiting,
                     });
                 }
                 _cachedObligations = enriched;

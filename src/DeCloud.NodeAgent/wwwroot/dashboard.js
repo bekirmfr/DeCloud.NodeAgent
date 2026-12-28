@@ -776,6 +776,11 @@ function paintSysVm(key, vm) {
         }
     }
 
+    // The node keeps the version it runs until its operator updates it.
+    if (obl?.updateWaiting) {
+        detailHtml += `<div style="font-size:0.68rem;color:var(--warning);margin-top:0.1rem">Update ready</div>`;
+    }
+
     // State version row — only shown once the orchestrator has generated identity state.
     if (obl?.stateVersion > 0) {
         detailHtml += `<div style="font-size:0.65rem;color:var(--text-muted);margin-top:0.1rem;font-family:var(--mono)">`

@@ -170,6 +170,18 @@ public sealed class SystemVmService : ISystemVmService
         CancellationToken ct = default) =>
         _obligationState.GetSystemTemplateRevisionsAsync(ct);
 
+    public int? GetTemplateRevision(string vmId) =>
+        _vmManager.GetAllVms().FirstOrDefault(v => v.VmId == vmId)
+                ?.Spec.Labels?.GetValueOrDefault(ISystemVmService.RevisionLabel) is { } label
+            && int.TryParse(label, out var revision)
+            ? revision
+            : null;
+
+    public async Task<bool> IsUpdateWaitingAsync(string role, CancellationToken ct = default) =>
+        GetRunningVm(role) is { } vm
+        && GetTemplateRevision(vm.VmId) is { } revision
+        && await _obligationState.GetSystemTemplateRevisionAsync(role, ct) > revision;
+
     // Keeps the VM record in SQLite small.
     private const int CrashLogMaxLength = 8192;
 

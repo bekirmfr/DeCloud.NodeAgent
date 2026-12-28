@@ -209,7 +209,7 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
         var duties = new Mock<IObligationStateService>();
         duties.Setup(o => o.GetObligationsAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync([new ObligationDescriptor { Role = "dht", Deps = [] }]);
-        duties.Setup(o => o.GetSystemTemplateJsonAsync("dht", It.IsAny<CancellationToken>()))
+        duties.Setup(o => o.GetTemplateInUseJsonAsync("dht", It.IsAny<CancellationToken>()))
             .ReturnsAsync("""{"cloudInitContent": "", "revision": 1}""");
 
         var pipeline = new Mock<IVmDeploymentPipeline>();
