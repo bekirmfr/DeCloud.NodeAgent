@@ -36,16 +36,18 @@ namespace DeCloud.NodeAgent.Controllers;
 ///   Enforcement:
 ///     - VM found and IP known and matches → 200
 ///     - VM found and IP known and differs → 403 (log Warning)
-///     - VM found but IP not yet resolvable → allow + log Warning
-///       (first-boot timing window; DHCP lease still being acquired)
-///     - No VM found for role → allow + log Warning
-///       (state not yet delivered; GetStateJsonAsync returns 404 anyway)
+///     - VM found but IP not yet resolvable → 403
+///     - No running VM for role → 403
+///
+///   Not knowing is a refusal: the state outlives its VM, so while the VM is
+///   being replaced or is off, every other VM on the bridge could take its keys.
+///   The system VM's program asks again until it gets an answer.
 ///
 /// LOGGING DISCIPLINE
 /// ──────────────────
 /// State JSON is never written to logs. Only role name, version, and the
 /// caller's IP address are logged, and only at DEBUG level on success.
-/// A 404, subnet block, or role-binding block is logged at WARNING.
+/// A subnet block or a caller that is not the role's VM is logged at WARNING.
 ///
 /// ROUTES
 /// ──────
@@ -173,7 +175,7 @@ public class ObligationStateController : ControllerBase
     /// <param name="ct">Cancellation token.</param>
     /// <response code="200">State JSON returned successfully.</response>
     /// <response code="400">Unknown role name.</response>
-    /// <response code="403">Caller is not on the virbr0 subnet.</response>
+    /// <response code="403">Caller is not on the virbr0 subnet, or is not known to be the role's VM.</response>
     /// <response code="404">No state persisted for this role yet.</response>
     [HttpGet("{role}/state")]
     [ProducesResponseType(typeof(string), 200)]
@@ -197,7 +199,7 @@ public class ObligationStateController : ControllerBase
         // Layer 3: caller-IP-to-role binding — only the assigned system VM may read its own keys
         if (!await EnforceRoleBinding(canonical, callerIp, ct))
             return StatusCode(403,
-                $"Forbidden: caller IP {callerIp} is not the assigned {canonical} VM on this node.");
+                $"Forbidden: caller IP {callerIp} is not known to be the {canonical} VM of this node.");
 
         var stateJson = await _obligationState.GetStateJsonAsync(canonical, ct);
 
@@ -266,16 +268,14 @@ public class ObligationStateController : ControllerBase
     /// Layer 3 enforcement: verifies the caller's IP matches the IP of the
     /// system VM currently assigned to <paramref name="role"/> on this node.
     ///
-    /// Allow-with-warning cases (all narrow timing windows or harmless states):
-    ///   - No VM in memory for role  → state will 404 anyway; allow
-    ///   - VM found, IP not in spec  → DHCP fallback tried; if still null, allow
-    ///   - VM found, IP not in DHCP  → cloud-init first-boot window; allow
+    /// Refuses whenever that can't be verified: no running VM for the role, or
+    /// its IP is neither in the spec nor in the DHCP leases yet.
     /// </summary>
     private async Task<bool> EnforceRoleBinding(
         string role, string callerIp, CancellationToken ct)
     {
         if (!ObligationStateService.ObligationToVmRole.TryGetValue(role, out var expectedRole))
-            return true;
+            return false;
 
         var systemVm = _vmManager.GetAllVms()
             .FirstOrDefault(v =>
@@ -284,11 +284,10 @@ public class ObligationStateController : ControllerBase
 
         if (systemVm is null)
         {
-            _logger.LogWarning(
-                "GetState [{Role}]: no system VM in memory for role binding — " +
-                "allowing {Ip} (state will 404 if not yet delivered)",
+            _logger.LogInformation(
+                "GetState [{Role}]: refused {Ip} — no running system VM for this role",
                 role, callerIp);
-            return true;
+            return false;
         }
 
         // Prefer cached IP on spec; fall back to live DHCP query
@@ -298,11 +297,10 @@ public class ObligationStateController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(assignedIp))
         {
-            _logger.LogWarning(
-                "GetState [{Role}]: system VM {VmId} IP not yet resolvable — " +
-                "allowing {Ip} (first-boot timing window)",
-                role, systemVm.VmId[..8], callerIp);
-            return true;
+            _logger.LogInformation(
+                "GetState [{Role}]: refused {Ip} — IP of system VM {VmId} not known yet",
+                role, callerIp, systemVm.VmId[..8]);
+            return false;
         }
 
         var assignedBare = assignedIp.Split('/')[0].Trim();
