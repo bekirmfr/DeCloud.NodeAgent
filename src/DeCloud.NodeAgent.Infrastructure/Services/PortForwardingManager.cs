@@ -26,7 +26,8 @@ public interface IPortForwardingManager
         CancellationToken ct = default);
 
     /// <summary>
-    /// Remove port forwarding rule (both DNAT and FORWARD)
+    /// Remove port forwarding rule (both DNAT and FORWARD), with the same address the
+    /// rule was created with. For a tunnel address that includes the rule in the relay VM.
     /// </summary>
     Task<bool> RemoveForwardingAsync(
         string vmIp,
@@ -39,13 +40,6 @@ public interface IPortForwardingManager
     /// Get the IP address of the local relay VM, if one exists
     /// </summary>
     Task<string?> GetRelayVmIpAsync(CancellationToken ct);
-
-    /// <summary>
-    /// Remove all forwarding rules for a VM
-    /// </summary>
-    Task<bool> RemoveAllForVmAsync(
-        string vmIp,
-        CancellationToken ct = default);
 
     /// <summary>
     /// Reconcile iptables rules with the database: after a restart of this
@@ -69,8 +63,10 @@ public class PortForwardingManager : IPortForwardingManager
     private readonly bool _isLinux;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
-    // Chain name for port forwarding rules (keeps them organized)
+    // Our own chains, so that reconciling can empty them: one leads a port to the VM (nat),
+    // the other lets the traffic through (filter).
     private const string CHAIN_NAME = "DECLOUD_PORT_FWD";
+    private const string FORWARD_CHAIN = "DECLOUD_FORWARD";
 
     // DeCloud tunnel network range (10.20.0.0/16)
     private const string TUNNEL_IP_PREFIX = "10.20.";
@@ -299,33 +295,18 @@ public class PortForwardingManager : IPortForwardingManager
                 "Removing port forwarding for {VmIp}:{VmPort} → :{PublicPort} ({Protocol})",
                 vmIp, vmPort, publicPort, protocol);
 
-            // Determine actual destination port for iptables deletion
-            // For relay forwarding (relay node → tunnel IP): destination port = publicPort
-            // For direct forwarding (node → VM): destination port = vmPort
-            int actualDestPort = vmPort;
-            string? relayVmIp = await GetRelayVmIpAsync(ct);
-            bool isRelayNodeRules = (relayVmIp != null && vmIp == relayVmIp);
+            // The same detour as when the rule was created: a tunnel address is reached
+            // through the relay VM, on the public port.
+            var destination = vmIp;
+            var destinationPort = vmPort;
 
-            if (isRelayNodeRules)
+            if (IsTunnelIp(vmIp))
             {
-                // This is the relay node's own rules (relay node → tunnel IP)
-                // Rules were created with destination port = publicPort
-                actualDestPort = publicPort;
-                _logger.LogInformation(
-                    "Detected relay node rules - using publicPort {PublicPort} as destination",
-                    publicPort);
-            }
-
-            // Check if this is a tunnel IP (CGNAT VM) - need to remove relay VM rules too
-            bool isRelayForwarding = IsTunnelIp(vmIp);
-
-            if (isRelayForwarding)
-            {
+                var relayVmIp = await GetRelayVmIpAsync(ct);
                 if (relayVmIp != null)
                 {
-                    _logger.LogInformation(
-                        "Detected tunnel IP {VmIp} - will remove relay VM rules at {RelayVmIp}",
-                        vmIp, relayVmIp);
+                    destination = relayVmIp;
+                    destinationPort = publicPort;
 
                     // Remove second hop (relay VM -> tunnel IP) FIRST
                     await RemoveRelayVmForwardingAsync(relayVmIp, publicPort, protocol, ct);
@@ -346,7 +327,7 @@ public class PortForwardingManager : IPortForwardingManager
                 // Remove DNAT rule
                 var result = await _executor.ExecuteAsync(
                     "iptables",
-                    $"-t nat -D {CHAIN_NAME} -p tcp --dport {publicPort} -j DNAT --to-destination {vmIp}:{actualDestPort}",
+                    $"-t nat -D {CHAIN_NAME} -p tcp --dport {publicPort} -j DNAT --to-destination {destination}:{destinationPort}",
                     ct);
 
                 if (!result.Success)
@@ -360,7 +341,7 @@ public class PortForwardingManager : IPortForwardingManager
                 // Remove FORWARD rule
                 result = await _executor.ExecuteAsync(
                     "iptables",
-                    $"-D FORWARD -p tcp -d {vmIp} --dport {actualDestPort} -j ACCEPT",
+                    $"-D {FORWARD_CHAIN} -p tcp -d {destination} --dport {destinationPort} -j ACCEPT",
                     ct);
 
                 if (!result.Success)
@@ -378,7 +359,7 @@ public class PortForwardingManager : IPortForwardingManager
                 // Remove DNAT rule
                 var result = await _executor.ExecuteAsync(
                     "iptables",
-                    $"-t nat -D {CHAIN_NAME} -p udp --dport {publicPort} -j DNAT --to-destination {vmIp}:{actualDestPort}",
+                    $"-t nat -D {CHAIN_NAME} -p udp --dport {publicPort} -j DNAT --to-destination {destination}:{destinationPort}",
                     ct);
 
                 if (!result.Success)
@@ -392,7 +373,7 @@ public class PortForwardingManager : IPortForwardingManager
                 // Remove FORWARD rule
                 result = await _executor.ExecuteAsync(
                     "iptables",
-                    $"-D FORWARD -p udp -d {vmIp} --dport {actualDestPort} -j ACCEPT",
+                    $"-D {FORWARD_CHAIN} -p udp -d {destination} --dport {destinationPort} -j ACCEPT",
                     ct);
 
                 if (!result.Success)
@@ -426,55 +407,6 @@ public class PortForwardingManager : IPortForwardingManager
         }
     }
 
-    public async Task<bool> RemoveAllForVmAsync(string vmIp, CancellationToken ct = default)
-    {
-        if (!_isLinux)
-        {
-            return false;
-        }
-
-        await _lock.WaitAsync(ct);
-        try
-        {
-            _logger.LogInformation("Removing all port forwarding rules for VM {VmIp}", vmIp);
-
-            // This is a bit brute-force, but effective:
-            // Flush all rules in our chain, then recreate rules for other VMs
-
-            // Get all mappings except for this VM
-            var allMappings = await _repository.GetAllActiveAsync();
-            var otherVmMappings = allMappings.Where(m => m.VmPrivateIp != vmIp).ToList();
-
-            // Flush our chain
-            await _executor.ExecuteAsync("iptables", $"-t nat -F {CHAIN_NAME}", ct);
-
-            // Recreate rules for other VMs
-            foreach (var mapping in otherVmMappings)
-            {
-                await CreateForwardingAsync(
-                    mapping.VmPrivateIp,
-                    mapping.VmPort,
-                    mapping.PublicPort,
-                    mapping.Protocol,
-                    ct);
-            }
-
-            await SaveRulesAsync(ct);
-
-            _logger.LogInformation("✓ Removed all forwarding rules for VM {VmIp}", vmIp);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error removing forwarding rules for VM {VmIp}", vmIp);
-            return false;
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
-
     public async Task ReconcileRulesAsync(CancellationToken ct = default)
     {
         if (!_isLinux)
@@ -499,8 +431,10 @@ public class PortForwardingManager : IPortForwardingManager
             // Ensure chain exists
             await EnsureChainExistsAsync(ct);
 
-            // Flush existing rules in our chain
+            // Empty our chains
             await _executor.ExecuteAsync("iptables", $"-t nat -F {CHAIN_NAME}", ct);
+            await _executor.ExecuteAsync("iptables", $"-F {FORWARD_CHAIN}", ct);
+            await RemoveOldForwardRulesAsync(ct);
 
             // Get all active mappings from database
             var mappings = await _repository.GetAllActiveAsync();
@@ -570,13 +504,12 @@ public class PortForwardingManager : IPortForwardingManager
         int publicPort,
         CancellationToken ct)
     {
-        // FORWARD: Allow traffic to reach the VM (must be BEFORE DNAT to bypass Libvirt's REJECT rules)
-        // Insert at position 1 to ensure it's processed before Docker/Libvirt chains
+        // Allow traffic to reach the VM
         var forwardRule = $"-p {protocol} -d {vmIp} --dport {vmPort} -j ACCEPT";
 
         // Reconciling creates rules that may be there already; don't pile them up.
-        await _executor.ExecuteAsync("iptables", $"-D FORWARD {forwardRule}", ct);
-        var result = await _executor.ExecuteAsync("iptables", $"-I FORWARD 1 {forwardRule}", ct);
+        await _executor.ExecuteAsync("iptables", $"-D {FORWARD_CHAIN} {forwardRule}", ct);
+        var result = await _executor.ExecuteAsync("iptables", $"-A {FORWARD_CHAIN} {forwardRule}", ct);
         if (!result.Success)
         {
             _logger.LogWarning(
@@ -599,7 +532,7 @@ public class PortForwardingManager : IPortForwardingManager
     }
 
     /// <summary>
-    /// Ensure our custom chain exists
+    /// Ensure our custom chains exist and are used
     /// </summary>
     private async Task EnsureChainExistsAsync(CancellationToken ct)
     {
@@ -636,6 +569,14 @@ public class PortForwardingManager : IPortForwardingManager
             }
         }
 
+        // Our accepting chain comes before the ones of libvirt and Docker, which would reject the
+        // traffic. They may have put themselves first since, so it moves back to the top.
+        await _executor.ExecuteAsync("iptables", $"-N {FORWARD_CHAIN}", ct); // fails when it exists
+        await _executor.ExecuteAsync("iptables", $"-D FORWARD -j {FORWARD_CHAIN}", ct);
+        result = await _executor.ExecuteAsync("iptables", $"-I FORWARD 1 -j {FORWARD_CHAIN}", ct);
+        if (!result.Success)
+            _logger.LogWarning("Opened ports may not reach their VMs: {Error}", result.StandardError);
+
         // A customer VM can also call an opened port of another VM on this node. It must see
         // the host as the caller: VMs can't answer each other directly.
         const string throughHost = "POSTROUTING -s 192.168.122.0/24 -d 192.168.122.0/24 " +
@@ -648,6 +589,27 @@ public class PortForwardingManager : IPortForwardingManager
                 _logger.LogWarning("VMs on this node can't call each other's opened ports: {Error}", result.StandardError);
         }
     }
+
+    /// <summary>
+    /// Up to v2.2.85 the accepting rules stood in FORWARD itself, where nothing removed the
+    /// ones of a VM that went away unnoticed. Only rules of exactly that shape, leading to the
+    /// VM network, are removed; UDP 51820 is the relay's tunnel (decloud-relay-nat).
+    /// </summary>
+    private async Task RemoveOldForwardRulesAsync(CancellationToken ct)
+    {
+        var rules = await _executor.ExecuteAsync("iptables", "-S FORWARD", ct);
+        if (!rules.Success) return;
+
+        foreach (var rule in rules.StandardOutput.Split('\n', StringSplitOptions.TrimEntries))
+        {
+            if (!OldForwardRule.IsMatch(rule) || rule.Contains("-p udp -m udp --dport 51820 ")) continue;
+            await _executor.ExecuteAsync("iptables", "-D" + rule[2..], ct);
+            _logger.LogInformation("Removed an old port rule: {Rule}", rule);
+        }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex OldForwardRule = new(
+        @"^-A FORWARD -d 192\.168\.122\.\d+/32 -p (tcp|udp) -m \1 --dport \d+ -j ACCEPT$");
 
     /// <summary>
     /// Save iptables rules persistently

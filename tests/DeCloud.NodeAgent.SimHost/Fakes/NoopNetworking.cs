@@ -108,11 +108,6 @@ public sealed class NoopPortForwardingManager : IPortForwardingManager
     public Task<bool> RemoveForwardingAsync(string vmIp, int vmPort, int publicPort, PortProtocol protocol, CancellationToken ct = default)
     { _byPublicPort.TryRemove(publicPort, out _); return Task.FromResult(true); }
     public Task<string?> GetRelayVmIpAsync(CancellationToken ct) => Task.FromResult<string?>(null);
-    public Task<bool> RemoveAllForVmAsync(string vmIp, CancellationToken ct = default)
-    {
-        foreach (var kv in _byPublicPort.Where(kv => kv.Value == vmIp).ToList()) _byPublicPort.TryRemove(kv.Key, out _);
-        return Task.FromResult(true);
-    }
     public Task ReconcileRulesAsync(CancellationToken ct = default) => Task.CompletedTask;
     public Task<bool> RuleExistsAsync(int publicPort, CancellationToken ct = default) => Task.FromResult(_byPublicPort.ContainsKey(publicPort));
 }
