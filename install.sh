@@ -950,31 +950,34 @@ install_libvirt() {
 # Address filter for customer VMs
 # ============================================================
 # libvirt keeps a VM from using another machine's address with ebtables rules.
-# Ubuntu's default ebtables needs a kernel feature (CONFIG_NF_TABLES_BRIDGE) that
-# WSL2's kernel lacks; the legacy ebtables works there.
-bridge_rules_work() {
-    local chain="decloud-probe" ok=1
-    ebtables -t nat -N "$chain" &>/dev/null || return 1
-    ebtables -t nat -A "$chain" -p ARP --arp-ip-src 192.0.2.1 -j DROP &>/dev/null \
-        && ebtables -t nat -A "$chain" -p IPv4 --ip-src 192.0.2.1 -j DROP &>/dev/null \
+# Ubuntu's default ebtables writes them to nftables, as iptables does. When
+# something else changes the firewall in the middle of one of its commands, that
+# command fails, and libvirt cuts the VM off from the network. This happened when the
+# agent opened a VM's ports while the VM got its address. The legacy ebtables has
+# its own place in the kernel, so nothing can come between. It also works on WSL2,
+# whose kernel lacks what the default needs (CONFIG_NF_TABLES_BRIDGE).
+bridge_rules_work() { # bridge_rules_work [ebtables command]
+    local tool="${1:-ebtables}" chain="decloud-probe" ok=1
+    "$tool" -t nat -N "$chain" &>/dev/null || return 1
+    "$tool" -t nat -A "$chain" -p ARP --arp-ip-src 192.0.2.1 -j DROP &>/dev/null \
+        && "$tool" -t nat -A "$chain" -p IPv4 --ip-src 192.0.2.1 -j DROP &>/dev/null \
         && ok=0
-    ebtables -t nat -F "$chain" &>/dev/null
-    ebtables -t nat -X "$chain" &>/dev/null
+    "$tool" -t nat -F "$chain" &>/dev/null
+    "$tool" -t nat -X "$chain" &>/dev/null
     return $ok
 }
 
 ensure_address_filter() {
     [ "$SKIP_LIBVIRT" = true ] && return 0
 
-    if bridge_rules_work; then
-        log_success "Address filter for customer VMs available"
-        return 0
-    fi
-
     log_info "Setting up the address filter for customer VMs..."
-    apt-get install -y ebtables >> "$LOG_DIR/install.log" 2>&1 || true
-    if ! bridge_rules_work && command -v ebtables-legacy &>/dev/null; then
-        update-alternatives --set ebtables "$(command -v ebtables-legacy)" >> "$LOG_DIR/install.log" 2>&1 || true
+    if ! command -v ebtables-legacy &>/dev/null; then
+        apt-get install -y ebtables >> "$LOG_DIR/install.log" 2>&1 || true
+    fi
+    if command -v ebtables-legacy &>/dev/null && bridge_rules_work ebtables-legacy; then
+        if update-alternatives --set ebtables "$(command -v ebtables-legacy)" >> "$LOG_DIR/install.log" 2>&1; then
+            move_address_filters
+        fi
     fi
 
     if bridge_rules_work; then
@@ -984,6 +987,42 @@ ensure_address_filter() {
         log_error "Customer VMs will not start on this machine; everything else works."
     fi
     return 0
+}
+
+bridge_rules() { "$1" -t nat -L "$2" 2>/dev/null | sed 's/ *$//'; } # bridge_rules <ebtables command> <chain>
+
+# Running VMs have their filter in nftables if they started before the change to the
+# legacy ebtables. libvirt installs the filters anew when it starts; the VMs keep running.
+# The old rules go last, so that no VM is without a filter. They must go: they would
+# also hit a later VM on a port of the same name.
+move_address_filters() {
+    local ports port rules
+    ports="$(bridge_rules ebtables-nft PREROUTING | sed -n 's/^-i \([^ ]*\) -j libvirt-I-.*/\1/p')"
+    [ -n "$ports" ] || return 0
+
+    log_info "Moving the filters of running VMs..."
+    systemctl restart libvirtd || true
+    timeout 60 bash -c 'until virsh list &>/dev/null; do sleep 1; done' || true
+    rules="$(bridge_rules ebtables-legacy PREROUTING)"
+    for port in $ports; do
+        if [ -e "/sys/class/net/$port" ] && ! grep -qxF -- "-i $port -j libvirt-I-$port" <<<"$rules"; then
+            log_warn "The VM on port $port keeps its old filter; it gets the new one when this machine restarts"
+            continue
+        fi
+        remove_old_bridge_rule PREROUTING -i "$port" -j "libvirt-I-$port"
+        remove_old_bridge_rule POSTROUTING -o "$port" -j "libvirt-O-$port"
+    done
+}
+
+# Repeats, because this command can hit the clash described above.
+remove_old_bridge_rule() { # remove_old_bridge_rule <chain> <rule>
+    local chain="$1" rules i; shift
+    for i in $(seq 50); do
+        rules="$(bridge_rules ebtables-nft "$chain")"
+        grep -qxF -- "$*" <<<"$rules" || return 0
+        ebtables-nft -t nat -D "$chain" "$@" &>/dev/null || true
+    done
+    log_warn "An old address filter rule could not be removed: $chain $*"
 }
 
 # ============================================================
