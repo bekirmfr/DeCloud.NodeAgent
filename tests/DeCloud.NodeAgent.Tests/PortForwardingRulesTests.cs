@@ -104,7 +104,7 @@ public sealed class PortForwardingRulesTests : IDisposable
 
         Assert.Equal("""/api/relay/remove-port-forward {"public_port":40001,"protocol":"tcp"}""",
             await asked.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Contains($"-t nat -D DECLOUD_PORT_FWD -p tcp --dport 40001 -j DNAT --to-destination {relayIp}:40001", _iptables);
+        Assert.Contains($"-t nat -D DECLOUD_PORT_FWD -p tcp --dport 40001 -m addrtype --dst-type LOCAL -j DNAT --to-destination {relayIp}:40001", _iptables);
         Assert.Contains($"-D DECLOUD_FORWARD -p tcp -d {relayIp} --dport 40001 -j ACCEPT", _iptables);
     }
 }

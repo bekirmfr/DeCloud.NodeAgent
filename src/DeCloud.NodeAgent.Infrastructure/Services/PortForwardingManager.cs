@@ -327,7 +327,7 @@ public class PortForwardingManager : IPortForwardingManager
                 // Remove DNAT rule
                 var result = await _executor.ExecuteAsync(
                     "iptables",
-                    $"-t nat -D {CHAIN_NAME} -p tcp --dport {publicPort} -j DNAT --to-destination {destination}:{destinationPort}",
+                    $"-t nat -D {CHAIN_NAME} {PublicPortRule("tcp", publicPort, destination, destinationPort)}",
                     ct);
 
                 if (!result.Success)
@@ -359,7 +359,7 @@ public class PortForwardingManager : IPortForwardingManager
                 // Remove DNAT rule
                 var result = await _executor.ExecuteAsync(
                     "iptables",
-                    $"-t nat -D {CHAIN_NAME} -p udp --dport {publicPort} -j DNAT --to-destination {destination}:{destinationPort}",
+                    $"-t nat -D {CHAIN_NAME} {PublicPortRule("udp", publicPort, destination, destinationPort)}",
                     ct);
 
                 if (!result.Success)
@@ -497,6 +497,11 @@ public class PortForwardingManager : IPortForwardingManager
     /// <summary>
     /// Create iptables DNAT rule for specific protocol
     /// </summary>
+    // Only what is sent to this host itself (LOCAL). Every node hands out the same numbers, so
+    // a VM that calls such a port of another node would otherwise end up at its neighbour here.
+    private static string PublicPortRule(string protocol, int publicPort, string address, int port) =>
+        $"-p {protocol} --dport {publicPort} -m addrtype --dst-type LOCAL -j DNAT --to-destination {address}:{port}";
+
     private async Task CreateIptablesRuleAsync(
         string protocol,
         string vmIp,
@@ -518,7 +523,7 @@ public class PortForwardingManager : IPortForwardingManager
         }
 
         // PREROUTING DNAT: Rewrite destination
-        var preRoutingRule = $"-t nat -A {CHAIN_NAME} -p {protocol} --dport {publicPort} -j DNAT --to-destination {vmIp}:{vmPort}";
+        var preRoutingRule = $"-t nat -A {CHAIN_NAME} {PublicPortRule(protocol, publicPort, vmIp, vmPort)}";
 
         result = await _executor.ExecuteAsync("iptables", preRoutingRule, ct);
         if (!result.Success)

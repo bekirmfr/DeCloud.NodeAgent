@@ -111,4 +111,12 @@ public interface IQmpClient
     /// point calling freeze if ping is already failing.
     /// </summary>
     Task<bool> GuestAgentPingAsync(string vmId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Runs a shell script as root inside the VM and waits until it is done.
+    /// Throws if the guest agent doesn't answer, or if the script takes too long.
+    /// </summary>
+    /// <returns>Its exit code and what it printed, errors too.</returns>
+    Task<(int ExitCode, string Output)> RunInGuestAsync(
+        string vmId, string script, TimeSpan timeout, CancellationToken ct = default);
 }
