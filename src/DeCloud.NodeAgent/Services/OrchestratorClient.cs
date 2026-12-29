@@ -1110,7 +1110,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             VmsListedAt: heartbeat.VmsListedAt,
             AgentTlsPort: _agentTls.Port,
             AgentTlsCertificate: _agentTls.CertificateBase64,
-            SystemVmUpdatesWaiting: await _systemVmService.GetUpdatesWaitingAsync(ct)
+            SystemVmUpdatesWaiting: await _systemVmService.GetUpdatesWaitingAsync(ct),
+            CanChangeVmSize: true
         );
     }
 

@@ -143,6 +143,20 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
             return VmOperationResult.Ok(vmId, VmStatus.Provisioning);
         });
 
+    public Task<VmOperationResult> StartVmAsync(string vmId, VmSize size, CancellationToken ct = default)
+        => Transition(vmId, vm =>
+        {
+            if (vm.Status != VmStatus.Stopped) return VmOperationResult.Fail(vmId, "The VM must be off to change its size", "NOT_OFF");
+            if (size.VirtualCpuCores == _sim.FailResizeToCores) return VmOperationResult.Fail(vmId, "Simulated failure (Sim:FailResizeToCores)", "RESIZE_FAILED");
+            vm.Spec.VirtualCpuCores = size.VirtualCpuCores;
+            vm.Spec.MemoryBytes = size.MemoryBytes;
+            vm.Spec.DiskBytes = size.DiskBytes;
+            vm.Spec.ComputePointCost = size.ComputePointCost;
+            vm.Status = VmStatus.Provisioning;
+            vm.StartedAt = DateTime.UtcNow;
+            return VmOperationResult.Ok(vmId, VmStatus.Provisioning);
+        });
+
     public Task<VmOperationResult> StopVmAsync(string vmId, bool force = false, CancellationToken ct = default)
         => Transition(vmId, vm =>
         {

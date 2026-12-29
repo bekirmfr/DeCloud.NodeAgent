@@ -42,4 +42,7 @@ public sealed class SimOptions
 
     /// <summary>VM ids whose next create should fail, comma-separated (failure injection for tests).</summary>
     public string FailCreateFor { get; set; } = string.Empty;
+
+    /// <summary>A VM never starts with exactly this many CPU cores as its new size (failure injection for tests). 0: off.</summary>
+    public int FailResizeToCores { get; set; }
 }

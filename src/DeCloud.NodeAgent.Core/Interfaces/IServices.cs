@@ -61,6 +61,12 @@ public interface IVmManager
 {
     Task<VmOperationResult> CreateVmAsync(VmSpec spec, string? password = null, CancellationToken ct = default);
     Task<VmOperationResult> StartVmAsync(string vmId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Changes a VM that is off to this size and starts it. If it doesn't start, it has its
+    /// old size again and stays off.
+    /// </summary>
+    Task<VmOperationResult> StartVmAsync(string vmId, VmSize size, CancellationToken ct = default);
     Task<VmOperationResult> StopVmAsync(string vmId, bool force = false, CancellationToken ct = default);
     Task<VmOperationResult> RestartVmAsync(string vmId, bool force = false, CancellationToken ct = default);
     Task<VmOperationResult> DeleteVmAsync(string vmId, CancellationToken ct = default);

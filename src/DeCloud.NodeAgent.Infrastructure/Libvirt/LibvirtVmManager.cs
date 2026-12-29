@@ -1319,7 +1319,11 @@ public class LibvirtVmManager : IVmManager
             JsonSerializer.Serialize(spec, JsonOptions.Default), ct);
     }
 
-    public async Task<VmOperationResult> StartVmAsync(string vmId, CancellationToken ct = default)
+    public Task<VmOperationResult> StartVmAsync(string vmId, CancellationToken ct = default) => StartAsync(vmId, null, ct);
+
+    public Task<VmOperationResult> StartVmAsync(string vmId, VmSize size, CancellationToken ct = default) => StartAsync(vmId, size, ct);
+
+    private async Task<VmOperationResult> StartAsync(string vmId, VmSize? size, CancellationToken ct)
     {
         if (!_initialized) await InitializeAsync(ct);
 
@@ -1385,7 +1389,7 @@ public class LibvirtVmManager : IVmManager
         try
         {
             if (round != null) await round.EndAsync(ct);
-            return await StartDomainAsync(instance, ct);
+            return size == null ? await StartDomainAsync(instance, ct) : await StartWithSizeAsync(instance, size, ct);
         }
         finally
         {
@@ -1403,6 +1407,7 @@ public class LibvirtVmManager : IVmManager
         {
             instance.Status = VmStatus.Running;
             instance.StartedAt = DateTime.UtcNow;
+            instance.Spec.VcpuQuotaAppliedAt = null; // libvirt forgets the cap when a VM is off
 
             // NEW: Persist state change
             await _repository.UpdateVmStateAsync(vmId, VmStatus.Running);
@@ -1417,6 +1422,95 @@ public class LibvirtVmManager : IVmManager
 
         _logger.LogError("Failed to start VM {VmId}: {Error}", vmId, result.StandardError);
         return VmOperationResult.Fail(vmId, result.StandardError, "START_FAILED");
+    }
+
+    /// <summary>
+    /// If the VM doesn't start with its new size, it gets the old one back: it is off all the
+    /// time, so nothing was written to the new part of its disk.
+    /// </summary>
+    private async Task<VmOperationResult> StartWithSizeAsync(VmInstance instance, VmSize size, CancellationToken ct)
+    {
+        var vmId = instance.VmId;
+        var state = await _executor.ExecuteAsync("virsh", $"domstate {vmId}", ct);
+        if (!state.Success || state.StandardOutput.Trim() != "shut off")
+            return VmOperationResult.Fail(vmId, "The VM must be off to change its size", "NOT_OFF");
+
+        var definition = await _executor.ExecuteAsync("virsh", $"dumpxml --inactive --security-info {vmId}", ct);
+        if (!definition.Success)
+            return VmOperationResult.Fail(vmId, definition.StandardError.Trim(), "LIBVIRT_UNAVAILABLE");
+
+        var before = new VmSize
+        {
+            VirtualCpuCores = instance.Spec.VirtualCpuCores,
+            MemoryBytes = instance.Spec.MemoryBytes,
+            DiskBytes = instance.Spec.DiskBytes,
+            ComputePointCost = instance.Spec.ComputePointCost,
+        };
+        if (size.VirtualCpuCores < 1 || size.MemoryBytes <= 0 || size.DiskBytes < before.DiskBytes)
+            return VmOperationResult.Fail(vmId, "A VM's disk can't get smaller", "INVALID_SIZE");
+
+        var xml = XDocument.Parse(definition.StandardOutput);
+        var disk = xml.Descendants("disk").First(d => (string?)d.Attribute("device") == "disk")
+            .Element("source")!.Attribute("file")!.Value;
+        SetSize(xml, size, CpuShares(size.ComputePointCost, _nodeState.PerformanceEvaluation?.TotalComputePoints ?? 0));
+
+        var error = await ApplySizeAsync(instance, size, xml.ToString(), disk, ct);
+        if (error == null)
+        {
+            var started = await StartDomainAsync(instance, ct);
+            if (started.Success)
+            {
+                _logger.LogInformation("VM {VmId} runs with its new size: {Size}", vmId, size);
+                return started;
+            }
+            error = started.ErrorMessage;
+        }
+
+        _logger.LogWarning("VM {VmId} didn't start with {Size}: {Error}. It gets its old size back", vmId, size, error);
+        if (await ApplySizeAsync(instance, before, definition.StandardOutput, disk, CancellationToken.None) is { } stuck)
+            _logger.LogError("VM {VmId} didn't get its old size back: {Error}", vmId, stuck);
+        return VmOperationResult.Fail(vmId, error ?? "start failed", "RESIZE_FAILED");
+    }
+
+    /// <summary>Null, or why it failed.</summary>
+    private async Task<string?> ApplySizeAsync(
+        VmInstance instance, VmSize size, string definition, string disk, CancellationToken ct)
+    {
+        var info = await _executor.ExecuteAsync("qemu-img", $"info --output=json \"{disk}\"", ct);
+        if (!info.Success) return info.StandardError.Trim();
+        using (var json = JsonDocument.Parse(info.StandardOutput))
+        {
+            var bytes = json.RootElement.GetProperty("virtual-size").GetInt64();
+            if (bytes != size.DiskBytes)
+            {
+                var shrink = size.DiskBytes < bytes ? "--shrink " : "";
+                var resize = await _executor.ExecuteAsync("qemu-img", $"resize -f qcow2 {shrink}\"{disk}\" {size.DiskBytes}", ct);
+                if (!resize.Success) return resize.StandardError.Trim();
+            }
+        }
+
+        var vmDir = Path.Combine(_options.VmStoragePath, instance.VmId);
+        var path = Path.Combine(vmDir, "domain.xml");
+        await File.WriteAllTextAsync(path, definition, ct);
+        var define = await _executor.ExecuteAsync("virsh", $"define {path}", ct);
+        if (!define.Success) return define.StandardError.Trim();
+
+        instance.Spec.VirtualCpuCores = size.VirtualCpuCores;
+        instance.Spec.MemoryBytes = size.MemoryBytes;
+        instance.Spec.DiskBytes = size.DiskBytes;
+        instance.Spec.ComputePointCost = size.ComputePointCost;
+        await _repository.SaveVmAsync(instance);
+        await SaveVmMetadataAsync(vmDir, instance.Spec, ct);
+        return null;
+    }
+
+    internal static void SetSize(XDocument definition, VmSize size, int cpuShares)
+    {
+        var domain = definition.Root!;
+        domain.Element("vcpu")!.ReplaceWith(new XElement("vcpu", new XAttribute("placement", "static"), size.VirtualCpuCores));
+        domain.Element("currentMemory")?.Remove(); // without it, a VM has all its memory
+        domain.Element("memory")!.ReplaceWith(new XElement("memory", new XAttribute("unit", "bytes"), size.MemoryBytes));
+        domain.Element("cputune")?.Element("shares")?.SetValue(cpuShares);
     }
 
     public async Task<bool> SetAutostartAsync(string vmId, bool enabled, CancellationToken ct = default)
@@ -3237,6 +3331,14 @@ public class LibvirtVmManager : IVmManager
                 </hostdev>";
     }
 
+    /// <summary>A VM's weight when VMs compete for the CPU: its part of the node's points.</summary>
+    private static int CpuShares(int points, double nodePoints)
+    {
+        // Without the node's points: shouldn't happen, but defensive programming
+        var shares = nodePoints > 0 ? (int)(points / nodePoints * 10000) : points * 100;
+        return Math.Clamp(shares, 100, 10000); // from 1% to the cgroups v2 maximum
+    }
+
     private string GenerateLibvirtXml(VmSpec spec, string diskPath, string? dataDiskPath, string? cloudInitIso, int vncPort)
     {
         // ========================================
@@ -3291,22 +3393,7 @@ public class LibvirtVmManager : IVmManager
                 spec.Id, spec.ComputePointCost, spec.QualityTier, spec.VirtualCpuCores);
         }
 
-        int cpuShares;
-
-        if (nodeTotalPoints > 0)
-        {
-            var shareRatio = (double)spec.ComputePointCost / nodeTotalPoints;
-            cpuShares = (int)(shareRatio * 10000);
-        }
-        else
-        {
-            // Fallback: shouldn't happen, but defensive programming
-            cpuShares = spec.ComputePointCost * 100;
-        }
-
-        // Apply bounds
-        cpuShares = Math.Min(10000, cpuShares);  // libvirt cgroups v2 maximum
-        cpuShares = Math.Max(100, cpuShares);    // Minimum 1% of max shares
+        var cpuShares = CpuShares(spec.ComputePointCost, nodeTotalPoints);
 
         // ========================================
         // TIER-SPECIFIC CPU CONFIGURATION
