@@ -1212,8 +1212,9 @@ cmd_terms() {
 Usage: $SCRIPT_NAME terms [options]
 
 What customers must accept to run on this node, because you or your hosting
-provider forbids it. Without options it shows the terms. They count for VMs
-that come from now on; the owners of VMs already here are asked to accept.
+provider forbids it. Without options it shows the terms. The owners of VMs
+that are already here have 24 hours to accept new terms. After that, their VM
+is moved as soon as another node fits.
 
 Options:
   --forbid <use,...>   Forbid these uses
@@ -1277,7 +1278,10 @@ EOF
         def shown: if length == 0 then "nothing" else join(", ") end;
         "  Forbidden   \(.forbidden | shown)",
         "  Allowed     \(.uses - .forbidden | shown)",
-        "  Conditions  \(.conditionsUrl // "no link")"' <<< "$terms"
+        "  Conditions  \(.conditionsUrl // "no link")",
+        (.vmsWithoutTerms // 0 | select(. > 0) |
+            "", "\(if . == 1 then "1 VM is" else "\(.) VMs are" end) still here without having accepted these terms.",
+            "Each has 24 hours, then it is moved as soon as another node fits.")' <<< "$terms"
     echo ""
 }
 

@@ -437,8 +437,9 @@ operator or their hosting provider forbids it. Nothing is forbidden by default.
 | **Side effects** | None on the node: the terms live only on the orchestrator, where the website changes the same ones |
 | **Network** | `GET` and `PUT /api/nodes/me/terms` (JWT-authenticated); the answer also lists all uses that can be forbidden |
 
-New terms count for VMs that are placed from then on. VMs that already run on
-the node stay, and their owners are asked to accept the terms or to move.
+The owners of VMs that already run on the node have 24 hours to accept new terms
+or to migrate. After that the orchestrator moves the VM as soon as another node
+fits; until then it keeps running. The command says how many VMs that concerns.
 
 ### Why allocation is a percentage, not absolute points
 
