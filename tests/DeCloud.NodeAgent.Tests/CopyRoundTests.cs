@@ -1,7 +1,6 @@
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Core.Interfaces.State;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
@@ -49,7 +48,7 @@ public sealed class CopyRoundTests : IAsyncLifetime
                 ImageCachePath = Path.Combine(_storage, "images"),
                 ReconcileOnStartup = false,
             }),
-            _repository, Mock.Of<IUserWireGuardManager>(), Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(),
+            _repository, Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(),
             new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
         await _manager.InitializeAsync();

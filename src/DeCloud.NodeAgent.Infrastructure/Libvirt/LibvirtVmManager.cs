@@ -1,6 +1,5 @@
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.Shared.Json;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
@@ -38,7 +37,6 @@ public class LibvirtVmManager : IVmManager
     private readonly ILogger<LibvirtVmManager> _logger;
     private readonly LibvirtVmManagerOptions _options;
     private readonly VmRepository _repository;
-    private readonly IUserWireGuardManager _userWireGuardManager;
     private readonly GpuProxyService _gpuProxy;
     private readonly bool _isWindows;
     private readonly bool _isWsl2;
@@ -72,7 +70,6 @@ public class LibvirtVmManager : IVmManager
         ICloudInitCleaner cloudInitCleaner,
         IOptions<LibvirtVmManagerOptions> options,
         VmRepository repository,
-        IUserWireGuardManager userWireGuardManager,
         INodeStateService nodeState,
         IObligationStateService obligationState,
         GpuProxyService gpuProxy,
@@ -83,7 +80,6 @@ public class LibvirtVmManager : IVmManager
         _cloudInitCleaner = cloudInitCleaner;
         _nodeState = nodeState;
         _obligationState = obligationState;
-        _userWireGuardManager = userWireGuardManager;
         _gpuProxy = gpuProxy;
         _logger = logger;
         _options = options.Value;
@@ -143,6 +139,21 @@ public class LibvirtVmManager : IVmManager
         return result.Success;
     }
 
+    /// <summary>
+    /// Up to v2.2.89 the agent made a WireGuard interface per customer that nothing ever connected to. A VM
+    /// that had its address within 15 seconds got a route into it, and no answer from outside reached it
+    /// any more. The routes go with the interfaces, so VMs in that state are back at once.
+    /// </summary>
+    private async Task RemoveUserNetworksAsync(CancellationToken ct)
+    {
+        var links = await _executor.ExecuteAsync("ip", "-br link show type wireguard", ct);
+        foreach (var name in links.StandardOutput.Split('\n').Select(line => line.Split(' ')[0]).Where(n => n.StartsWith("wg-user-")))
+        {
+            _logger.LogInformation("Removing {Interface}, left by an earlier version", name);
+            await _executor.ExecuteAsync("ip", $"link delete {name}", ct);
+        }
+    }
+
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         if (_initialized || _isWindows)
@@ -186,6 +197,7 @@ public class LibvirtVmManager : IVmManager
             // STEP 2: Reconcile with libvirt to get actual state
             // =====================================================
             await DefineCustomerFilterAsync(ct); // VMs that run now get a changed filter at once
+            await RemoveUserNetworksAsync(ct);
             if (_options.ReconcileOnStartup)
             {
                 await ReconcileAllWithLibvirtAsync(ct);
@@ -792,31 +804,6 @@ public class LibvirtVmManager : IVmManager
             }
 
             // =====================================================
-            // STEP 1.5: Setup User WireGuard Network
-            // =====================================================
-            // Moved ahead of base-image / disk preparation: the WireGuard IP
-            // assignment is independent of capture model and applies to every
-            // VM regardless of deploy vs. migration path.
-            if (!string.IsNullOrEmpty(spec.OwnerId))
-            {
-                _logger.LogInformation(
-                    "VM {VmId}: Setting up user network for owner {OwnerId}",
-                    spec.Id, spec.OwnerId);
-
-                var userNetwork = await _userWireGuardManager.EnsureUserNetworkAsync(
-                    spec.OwnerId, ct);
-
-                var vmIp = await _userWireGuardManager.AllocateVmIpAsync(
-                    spec.OwnerId, spec.Id, ct);
-
-                spec.IpAddress = vmIp;
-
-                _logger.LogInformation(
-                    "VM {VmId}: Assigned IP {VmIp} in user network {Subnet}.0/24",
-                    spec.Id, vmIp, userNetwork.Subnet);
-            }
-
-            // =====================================================
             // STEP 2: Prepare disk
             // =====================================================
             // Two paths, structurally distinct:
@@ -1125,31 +1112,6 @@ public class LibvirtVmManager : IVmManager
 
                                 await _repository.UpdateVmIpAsync(spec.Id, ip);
                                 _logger.LogInformation("VM {VmId} obtained IP: {Ip}", spec.Id, ip);
-                            }
-
-                            if (startResult.Success && !string.IsNullOrEmpty(spec.OwnerId) &&
-                                !string.IsNullOrEmpty(spec.IpAddress))
-                            {
-                                try
-                                {
-                                    await _userWireGuardManager.AddVmPeerAsync(
-                                        spec.OwnerId,
-                                        spec.Id,
-                                        spec.IpAddress,
-                                        ct);
-
-                                    _logger.LogInformation(
-                                        "✓ VM {VmId} added to user network (IP: {VmIp})",
-                                        spec.Id, spec.IpAddress);
-                                }
-                                catch (Exception ex)
-                                {
-                                    _logger.LogError(
-                                        ex,
-                                        "Failed to add VM {VmId} to user network, " +
-                                        "but VM is running. Network isolation may not work correctly.",
-                                        spec.Id);
-                                }
                             }
                         }
                     }
@@ -1786,33 +1748,6 @@ public class LibvirtVmManager : IVmManager
 
         // Clean up directory
         CleanupVmDirectory(vmId, orphaned: false);
-
-        if (!string.IsNullOrEmpty(instance.Spec.OwnerId))
-        {
-            try
-            {
-                await _userWireGuardManager.RemoveVmPeerAsync(
-                    instance.Spec.OwnerId,
-                    vmId,
-                    ct);
-
-                // Cleanup user network if this was the last VM
-                await _userWireGuardManager.CleanupUserNetworkIfEmptyAsync(
-                    instance.Spec.OwnerId,
-                    ct);
-
-                _logger.LogInformation(
-                    "✓ VM {VmId} removed from user network",
-                    vmId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(
-                    ex,
-                    "Failed to remove VM {VmId} from user network during deletion",
-                    vmId);
-            }
-        }
 
         return VmOperationResult.Ok(vmId, VmStatus.Stopped);
     }

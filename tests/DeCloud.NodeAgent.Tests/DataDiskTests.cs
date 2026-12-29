@@ -8,7 +8,6 @@ using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
@@ -76,7 +75,6 @@ public sealed class DataDiskTests : IDisposable
                 ReconcileOnStartup = false,
             }),
             _repository,
-            Mock.Of<IUserWireGuardManager>(),
             node.Object,
             _obligations.Object,
             new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),

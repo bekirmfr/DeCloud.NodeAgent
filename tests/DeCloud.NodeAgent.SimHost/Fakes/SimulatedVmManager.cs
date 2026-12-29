@@ -1,5 +1,4 @@
 using DeCloud.NodeAgent.Core.Interfaces;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.Shared.Enums;
@@ -13,7 +12,7 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 ///
 /// Kept real: the VM records live in the agent's real VmRepository (SQLite), so a
 /// restarted simulated node comes back with its VMs exactly as a real agent reloads
-/// them; user VM IPs come from IUserWireGuardManager like the real create path.
+/// them.
 ///
 /// Simulated: a created VM sits in Provisioning for Sim:VmBootSeconds, then is
 /// Running with every declared service Ready (the job VmReadinessMonitor does with
@@ -24,17 +23,16 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
 {
     private readonly Dictionary<string, VmInstance> _vms = new();
     private readonly VmRepository _repository;
-    private readonly IUserWireGuardManager _userNetworks;
+    private int _nextIp;
     private readonly SimOptions _sim;
     private readonly ILogger<SimulatedVmManager> _logger;
     private readonly TaskCompletionSource _loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public SimulatedVmManager(
-        VmRepository repository, IUserWireGuardManager userNetworks,
+        VmRepository repository,
         IOptions<SimOptions> sim, ILogger<SimulatedVmManager> logger)
     {
         _repository = repository;
-        _userNetworks = userNetworks;
         _sim = sim.Value;
         _logger = logger;
     }
@@ -113,10 +111,8 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
                 return VmOperationResult.Fail(spec.Id, "VM already exists", "ALREADY_EXISTS");
         }
 
-        if (!string.IsNullOrEmpty(spec.OwnerId))
-            spec.IpAddress = await _userNetworks.AllocateVmIpAsync(spec.OwnerId, spec.Id, ct);
-        else if (string.IsNullOrEmpty(spec.IpAddress))
-            spec.IpAddress = $"192.168.122.{Math.Abs(spec.Id.GetHashCode() % 200) + 20}";
+        if (string.IsNullOrEmpty(spec.IpAddress))
+            spec.IpAddress = $"192.168.122.{20 + Interlocked.Increment(ref _nextIp) % 230}";
 
         var vm = new VmInstance
         {
@@ -191,14 +187,8 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
 
     public async Task<VmOperationResult> DeleteVmAsync(string vmId, CancellationToken ct = default)
     {
-        VmInstance? vm;
-        lock (_vms) { _vms.Remove(vmId, out vm); }
+        lock (_vms) { _vms.Remove(vmId); }
         await _repository.DeleteVmAsync(vmId);
-        if (vm != null && !string.IsNullOrEmpty(vm.Spec.OwnerId))
-        {
-            await _userNetworks.RemoveVmPeerAsync(vm.Spec.OwnerId, vmId, ct);
-            await _userNetworks.CleanupUserNetworkIfEmptyAsync(vm.Spec.OwnerId, ct);
-        }
         _logger.LogInformation("Sim: deleted VM {VmId}", vmId);
         return VmOperationResult.Ok(vmId, VmStatus.Deleted);
     }
