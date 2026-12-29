@@ -2427,7 +2427,7 @@ cmd_evaluate() {
     echo ""
     if ! check_service_running; then log_error "Service not running"; exit $EXIT_ERROR; fi
 
-    log_info "Measuring the processor and the network, then evaluating. This takes about a minute..."
+    log_info "Measuring the processor and the network, then evaluating. This takes one to two minutes..."
     echo ""
 
     local result
@@ -2442,6 +2442,19 @@ cmd_evaluate() {
         echo "  Capped Score:     $(echo "$eval" | jq -r '.cappedBenchmarkScore // "N/A"')"
         printf "  Points per Core:  %s\n" "$(echo "$eval" | jq -r '.pointsPerCore      // "N/A"')"
         echo -e "  Highest Tier:     $(echo "$eval" | jq -r '.highestTier        // "N/A"')"
+
+        echo ""
+        echo -e "${BOLD}Processor, measured by the orchestrator:${NC}"
+        if echo "$result" | jq -e '.processorSpeed' >/dev/null; then
+            echo "$result" | jq -r '.processorSpeed |
+                "  This node claims: \(.claimedCores) cores", "  Delivered:        the work of \(.coresDelivered) of its fastest core"'
+            if echo "$result" | jq -e '.processorSpeed | .coresDelivered < 0.8 * .claimedCores' >/dev/null; then
+                log_warn "Clearly less than claimed. Other programs may have been busy: evaluate again at a quiet time."
+                log_info "It can also be normal, for example with slower cores in the processor or a shared server."
+            fi
+        else
+            log_warn "Not measured: $(echo "$result" | jq -r '.processorTestProblem // "unknown reason"'). An earlier result stays."
+        fi
 
         echo ""
         echo -e "${BOLD}Network speed, measured by the orchestrator:${NC}"

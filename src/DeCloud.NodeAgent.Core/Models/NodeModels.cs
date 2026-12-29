@@ -24,6 +24,8 @@ public record EvaluateNodeResponse(
     /// <summary>What the orchestrator measured just before this evaluation, or why it has no result.</summary>
     public NetworkSpeed? NetworkSpeed { get; init; }
     public string? NetworkTestProblem { get; init; }
+    public ProcessorSpeed? ProcessorSpeed { get; init; }
+    public string? ProcessorTestProblem { get; init; }
 }
 
 /// <summary>Speed of the line between this node and the orchestrator, measured there.</summary>
