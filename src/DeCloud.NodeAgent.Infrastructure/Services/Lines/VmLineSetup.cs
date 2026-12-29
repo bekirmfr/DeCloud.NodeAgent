@@ -173,7 +173,9 @@ public sealed partial class VmLineSetup(IQmpClient guest) : IVmLineSetup
         rm -f /etc/decloud/connections.env
         command -v systemctl >/dev/null && systemctl disable -q wg-quick@decloud
         rm -f /etc/wireguard/decloud.*
-        grep -q '# decloud$' /etc/hosts && sed -i '/# decloud$/d' /etc/hosts
+        for hosts in /etc/hosts /etc/cloud/templates/hosts.*.tmpl; do
+          [ -e "$hosts" ] && left=$(grep -v '# decloud$' "$hosts") && printf '%s\n' "$left" >"$hosts"
+        done
         exit 0
         """;
 
@@ -210,8 +212,12 @@ public sealed partial class VmLineSetup(IQmpClient guest) : IVmLineSetup
           [ -e /etc/init.d/wg-quick.decloud ] || ln -s wg-quick /etc/init.d/wg-quick.decloud
           rc-update -q add wg-quick.decloud default
         fi
-        { grep -v '# decloud$' /etc/hosts || true; echo {{Encoded(files.Hosts)}} | base64 -d; } >decloud.hosts
-        cat decloud.hosts >/etc/hosts; rm -f decloud.hosts
+        # cloud-init may write /etc/hosts anew at every start, from its template.
+        for hosts in /etc/hosts /etc/cloud/templates/hosts.*.tmpl; do
+          [ -e "$hosts" ] || continue
+          { grep -v '# decloud$' "$hosts" || true; echo {{Encoded(files.Hosts)}} | base64 -d; } >decloud.hosts
+          cat decloud.hosts >"$hosts"; rm -f decloud.hosts
+        done
 
         # The password of a login comes from the keys of the two VMs: each has its own secret half
         # and the other's public one, and both arrive at the same secret (X25519, as WireGuard does).
