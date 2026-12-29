@@ -28,7 +28,7 @@ public sealed class ProcessorTest(HttpClient http, ILogger<ProcessorTest> logger
             var step = await AskAsync(new Uri(orchestrator, Path), login, new ProcessorTestRequest(cores), timer.Token);
             while (step.Result == null)
             {
-                var states = await WorkAsync(step, cores, timer.Token);
+                var states = await WorkAsync(step, timer.Token);
                 step = await AskAsync(new Uri(orchestrator, $"{Path}/{step.TestId}/next"), login,
                     new ProcessorTestAnswer([.. states]), timer.Token);
             }
@@ -49,12 +49,15 @@ public sealed class ProcessorTest(HttpClient http, ILogger<ProcessorTest> logger
         }
     }
 
-    /// <summary>One thread per core. Each takes the next start when it is done with one.</summary>
-    private static async Task<byte[][]> WorkAsync(ProcessorTestStep step, int cores, CancellationToken ct)
+    /// <summary>
+    /// As many threads as the processor can run at once, which is often two per core: VMs can use
+    /// them all too. Each takes the next start when it is done with one.
+    /// </summary>
+    private static async Task<byte[][]> WorkAsync(ProcessorTestStep step, CancellationToken ct)
     {
         var states = new byte[step.Starts.Count][];
         var next = -1;
-        await Task.WhenAll(Enumerable.Range(0, Math.Min(cores, states.Length)).Select(_ => Task.Factory.StartNew(() =>
+        await Task.WhenAll(Enumerable.Range(0, Math.Min(Environment.ProcessorCount, states.Length)).Select(_ => Task.Factory.StartNew(() =>
         {
             for (int i; (i = Interlocked.Increment(ref next)) < states.Length;)
                 states[i] = ProcessorWork.Run(step.Starts[i], step.Pieces, step.StepsPerPiece, ct);
