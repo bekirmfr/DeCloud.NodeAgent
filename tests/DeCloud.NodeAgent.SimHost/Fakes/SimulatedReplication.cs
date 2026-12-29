@@ -384,9 +384,10 @@ public sealed class SimulatedReplication : BackgroundService
                     else context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
                     context.Response.Close();
                 }
-                catch (Exception ex) when (ex is HttpListenerException or IOException)
+                catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
-                    // This caller hung up, e.g. while the node was frozen. The next one may not.
+                    // Usually this caller hung up, e.g. while the node was frozen. Whatever it was, the next one gets an answer.
+                    _logger.LogWarning(ex, "Sim: a request on port {Port} got no answer", port);
                     context.Response.Abort();
                 }
             }

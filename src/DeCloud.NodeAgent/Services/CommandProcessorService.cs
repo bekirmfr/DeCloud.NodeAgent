@@ -730,6 +730,26 @@ public class CommandProcessorService : BackgroundService
         return services;
     }
 
+    private async Task<VmOperationResult> StartWithSizeAsync(IVmManager manager, string vmId, VmSize size, CancellationToken ct)
+    {
+        var vm = await manager.GetVmAsync(vmId, ct);
+        if (vm == null) return VmOperationResult.Fail(vmId, "VM not found", "NOT_FOUND");
+
+        // The VM is off, so the host's free memory doesn't count what it had.
+        var memory = await _resourceDiscovery.GetMemoryInfoAsync(ct);
+        var refusal = VmRoomCheck.Refuse(
+            freeMemory: memory.AvailableBytes - _beingCreated.Values.Sum(c => c.Spec.MemoryBytes),
+            freeDisk: _resourceDiscovery.GetFreeDiskBytes(_libvirtOptions.VmStoragePath)
+                - _beingCreated.Values.Sum(c => c.Spec.DiskBytes),
+            vmMemory: size.MemoryBytes,
+            vmDisk: Math.Max(0, size.DiskBytes - vm.Spec.DiskBytes),
+            memoryMargin: (_nodeState.SchedulingConfig?.MinFreeMemoryMb ?? 256) * 1024 * 1024);
+        // Not VmRoomCheck.ErrorCode: that one means that the node has no such VM.
+        return refusal == null
+            ? await manager.StartVmAsync(vmId, size, ct)
+            : VmOperationResult.Fail(vmId, refusal, "NO_ROOM_FOR_SIZE");
+    }
+
     private async Task<bool> HandleStartVmAsync(string payload, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(payload);
@@ -741,7 +761,9 @@ public class CommandProcessorService : BackgroundService
         // means the hold is lifted. Clear it first so the manager gate lets the start through.
         await manager.SetComplianceHoldAsync(vmId, false, ct);
         _logger.LogInformation("Starting VM {VmId}", vmId);
-        var result = await manager.StartVmAsync(vmId, ct);
+        var result = doc.RootElement.TryGetProperty("Size", out var sizeJson) && sizeJson.ValueKind == JsonValueKind.Object
+            ? await StartWithSizeAsync(manager, vmId, sizeJson.Deserialize<VmSize>(JsonOptions.Wire)!, ct)
+            : await manager.StartVmAsync(vmId, ct);
         if (!result.Success)
         {
             // Throw so ProcessCommandAsync's catch acks Success=false WITH the reason
