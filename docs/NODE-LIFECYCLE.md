@@ -1331,8 +1331,8 @@ Under normal circumstances both layers point to the same version.
      rollback
 
 8. **System integration**
-   - SSH CA setup: ed25519 key at `/etc/decloud/ssh-ca/`
-   - `decloud` system user creation (for SSH jump host)
+   - a public SSH key at `/etc/ssh/decloud_ca.pub` that VM templates still expect; its private half is deleted, nothing signs with it
+   - removes the earlier SSH login with certificates (user `decloud`, the `TrustedUserCAKeys` line in `sshd_config`)
    - sshd config additions: `TrustedUserCAKeys`, `Match User decloud`
    - WireGuard key generation (operator-side)
    - libvirt setup verified
