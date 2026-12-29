@@ -24,6 +24,12 @@ public class QmpClient : IQmpClient
         _logger = logger;
     }
 
+    /// <summary>
+    /// One argument that arrives at the program unchanged. In a command line .NET takes backslashes as
+    /// they are, except in front of a quote. JSON has some elsewhere: "+" is sent as "\u002B".
+    /// </summary>
+    private static string Quoted(string json) => $"\"{Regex.Replace(json, "(\\\\*)\"", "$1$1\\\"")}\"";
+
     public async Task<JsonElement> SendAsync(
         string vmId, string execute, object? arguments = null, CancellationToken ct = default)
     {
@@ -31,8 +37,7 @@ public class QmpClient : IQmpClient
             ? $"{{\"execute\":\"{execute}\"}}"
             : $"{{\"execute\":\"{execute}\",\"arguments\":{JsonSerializer.Serialize(arguments)}}}";
 
-        var escaped = json.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        var args = $"qemu-monitor-command {vmId} --pretty \"{escaped}\"";
+        var args = $"qemu-monitor-command {vmId} --pretty {Quoted(json)}";
 
         var result = await _executor.ExecuteAsync("virsh", args, TimeSpan.FromSeconds(10), ct);
         if (!result.Success)
@@ -316,8 +321,7 @@ public class QmpClient : IQmpClient
             ? $"{{\"execute\":\"{execute}\"}}"
             : $"{{\"execute\":\"{execute}\",\"arguments\":{JsonSerializer.Serialize(arguments)}}}";
 
-        var escaped = json.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        var args = $"qemu-agent-command {vmId} \"{escaped}\"";
+        var args = $"qemu-agent-command {vmId} {Quoted(json)}";
 
         var result = await _executor.ExecuteAsync(
             "virsh", args, timeout ?? TimeSpan.FromSeconds(10), ct);

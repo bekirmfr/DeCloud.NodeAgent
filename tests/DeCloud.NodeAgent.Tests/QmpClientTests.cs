@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
@@ -33,6 +35,44 @@ public class QmpClientTests
         var client = new QmpClient(executor.Object, NullLogger<QmpClient>.Instance);
 
         Assert.Equal("libvirt-2-format", await client.GetPrimaryDriveNodeAsync("aac16611-0000-0000-0000-000000000000"));
+    }
+
+    /// <summary>
+    /// 29 December 2026: "+" in the encoded script arrived as "u002B", and the VM ran a broken script.
+    /// The command line goes through a real program here, and the script through a real shell.
+    /// </summary>
+    [Fact]
+    public async Task RunInGuest_BringsTheScriptIntoTheVmUnchanged()
+    {
+        const string script = "printf '%s' '>>> ~~~ \"\\n\" ûïþ'";
+        Assert.Contains('+', Convert.ToBase64String(Encoding.UTF8.GetBytes("exec 2>&1\n" + script)));
+        var said = "";
+        var executor = new Mock<ICommandExecutor>();
+        executor
+            .Setup(e => e.ExecuteAsync("virsh", It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string args, TimeSpan _, CancellationToken _) =>
+            {
+                if (args.Contains("guest-exec-status"))
+                    return new CommandResult { StandardOutput = $$$"""{"return":{"exited":true,"exitcode":0,"out-data":"{{{said}}}"}}""" };
+                using var arrived = JsonDocument.Parse(Run(new ProcessStartInfo("printf", "%.0s%.0s%s " + args)));
+                var shell = new ProcessStartInfo("/bin/sh");
+                foreach (var arg in arrived.RootElement.GetProperty("arguments").GetProperty("arg").EnumerateArray())
+                    shell.ArgumentList.Add(arg.GetString()!);
+                said = Convert.ToBase64String(Encoding.UTF8.GetBytes(Run(shell)));
+                return new CommandResult { StandardOutput = """{"return":{"pid":7}}""" };
+            });
+
+        var (exitCode, output) = await new QmpClient(executor.Object, NullLogger<QmpClient>.Instance)
+            .RunInGuestAsync("aac16611-0000-0000-0000-000000000000", script, TimeSpan.FromSeconds(5));
+
+        Assert.Equal((0, ">>> ~~~ \"\\n\" ûïþ"), (exitCode, output));
+
+        static string Run(ProcessStartInfo program)
+        {
+            program.RedirectStandardOutput = true;
+            using var process = Process.Start(program)!;
+            return process.StandardOutput.ReadToEnd();
+        }
     }
 
     /// <summary>
