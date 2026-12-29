@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # DeCloud Relay NAT Manager
-# Version: 1.2.0
+# Version: 1.3.0
 # 
 # Manages iptables NAT and FORWARD rules for DeCloud relay VMs
 # Ensures proper traffic forwarding from CGNAT nodes to relay VMs
@@ -10,6 +10,7 @@
 set -e
 
 LOG_FILE="/var/log/decloud-nat.log"
+TO_THIS_HOST="-m addrtype --dst-type LOCAL"
 mkdir -p "$(dirname "$LOG_FILE")"
 
 # Logging function
@@ -172,12 +173,17 @@ add_rules() {
     
     # UDP/51820 — WireGuard tunnel traffic. Nothing else: the relay API (8080) is
     # for this host, which reaches the VM directly, and for peers in the tunnel.
-    if ! iptables -t nat -C PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null; then
-        iptables -t nat -A PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820"
+    # Only what is sent to this host itself (LOCAL): a customer's VM may use a
+    # WireGuard server of its own on the same port.
+    if ! iptables -t nat -C PREROUTING -p udp --dport 51820 $TO_THIS_HOST -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null; then
+        iptables -t nat -A PREROUTING -p udp --dport 51820 $TO_THIS_HOST -j DNAT --to-destination "$vm_ip:51820"
         log "  ✓ PREROUTING: UDP *:51820 → $vm_ip:51820"
     else
         log "  • PREROUTING UDP/51820 rule already exists"
     fi
+    # Versions before 1.3.0 caught this port whatever the destination.
+    iptables -t nat -D PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null && \
+        log "  ✓ PREROUTING: removed the rule for every destination" || true
     
     # =====================================================
     # STEP 2: POSTROUTING - MASQUERADE for return packets
@@ -242,8 +248,9 @@ remove_rules() {
     
     log "Removing NAT rules for relay VM: $vm_ip"
     
-    # Remove UDP/51820 PREROUTING (try both with and without -i for backward compat)
-    iptables -t nat -D PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null || \
+    # Remove UDP/51820 PREROUTING (the older forms too, for backward compat)
+    iptables -t nat -D PREROUTING -p udp --dport 51820 $TO_THIS_HOST -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null || \
+        iptables -t nat -D PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null || \
         iptables -t nat -D PREROUTING -i eth0 -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null || \
         log "  • PREROUTING UDP/51820 rule not found"
     
@@ -289,7 +296,9 @@ check_nat_for_vm() {
     log "Checking NAT rules for VM: $VM_IP"
     
     # Check PREROUTING (DNAT rule)
-    local prerouting=$(iptables -t nat -L PREROUTING -n | grep "DNAT.*$VM_IP:51820")
+    # A rule of an older version catches every destination. It counts as missing, so
+    # that the node agent runs 'add', which replaces it.
+    local prerouting=$(iptables -t nat -S PREROUTING | grep -- "--dst-type LOCAL.*DNAT.*$VM_IP:51820")
     
     # Check POSTROUTING (MASQUERADE rule)
     local postrouting=$(iptables -t nat -L POSTROUTING -n | grep "MASQUERADE.*$VM_IP")
@@ -412,8 +421,7 @@ test_connectivity() {
     
     # Test 3: NAT rule exists
     echo -n "NAT rule configured: "
-    if iptables -t nat -C PREROUTING -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null || \
-       iptables -t nat -C PREROUTING -i eth0 -p udp --dport 51820 -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null; then
+    if iptables -t nat -C PREROUTING -p udp --dport 51820 $TO_THIS_HOST -j DNAT --to-destination "$vm_ip:51820" 2>/dev/null; then
         echo "✓ Yes"
     else
         echo "✗ No"
