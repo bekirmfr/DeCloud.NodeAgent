@@ -689,15 +689,12 @@ cmd_allocate() {
             echo "  Compute:   $(echo "$alloc" | jq -r '.resolvedComputePoints') pts${cpu_pct:+ ($cpu_pct)}"
             echo "  Memory:    $(human_bytes "$(echo "$alloc" | jq -r '.resolvedMemoryBytes')")${mem_pct:+ ($mem_pct)}"
             echo "  Storage:   $(human_bytes "$(echo "$alloc" | jq -r '.resolvedStorageBytes')")${stor_pct:+ ($stor_pct)}"
+            # A node without a GPU that it can share has nothing to offer here. No limit set = all of it.
             local vram_bytes gpu_vram_pct
-            vram_bytes=$(   echo "$alloc" | jq -r '.resolvedGpuVramBytes    // empty')
-            gpu_vram_pct=$( echo "$alloc" | jq -r '.effectiveGpuVramPercent // empty')
-            if [[ -n "$vram_bytes" && "$vram_bytes" != "0" ]]; then
-                local pct_label=""
-                if [[ -n "$gpu_vram_pct" ]]; then
-                    pct_label=" ($(awk "BEGIN {printf \"%d\", $gpu_vram_pct * 100}")%)"
-                fi
-                echo "  GPU VRAM:  $(human_bytes "$vram_bytes")${pct_label}"
+            vram_bytes=$(  echo "$alloc" | jq -r '.resolvedGpuVramBytes // 0')
+            gpu_vram_pct=$(echo "$alloc" | jq -r '(.effectiveGpuVramPercent // 1) * 100 | round')
+            if [[ "$vram_bytes" != "0" ]]; then
+                echo "  GPU VRAM:  $(human_bytes "$vram_bytes") (${gpu_vram_pct}%)"
             fi
         fi
  

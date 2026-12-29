@@ -390,6 +390,9 @@ public partial class OrchestratorClient
                 "✓ Scheduling config v{Version} received",
                 evalResponse.SchedulingConfig.Version);
 
+            // The new totals change what the node offers, too.
+            await GetAllocationAsync(ct);
+
             // ── Persist obligation identity states ───────────────────────
             if (evalResponse.ObligationStates is { Count: > 0 } states)
             {
