@@ -2655,7 +2655,6 @@ public class LibvirtVmManager : IVmManager
                     "package_upgrade: false\n" +
                     "package_reboot_if_required: false\n" +
                     "packages: []\n" +
-                    "resize_rootfs: false\n" +
                     "runcmd: []\n" +
                     "write_files: []\n" +
                     "bootcmd:\n" +
