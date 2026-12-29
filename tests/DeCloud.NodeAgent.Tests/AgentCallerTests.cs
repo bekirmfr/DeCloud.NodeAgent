@@ -171,7 +171,6 @@ public class AgentCallerTests
     }
 
     [Theory]
-    [InlineData("SshCertificateController", "SignCertificate")]
     [InlineData("CommandsController", "ReceivePushedCommand")]
     [InlineData("SshProxyController", null)]
     [InlineData("SftpProxyController", null)]

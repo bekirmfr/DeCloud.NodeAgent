@@ -9,7 +9,7 @@
 # - Docker + NVIDIA Container Toolkit (auto-detected for GPU nodes)
 # - GPU CUDA shim (downloaded pre-built from signed release)
 # - WireGuard for overlay networking
-# - SSH CA for certificate authentication
+# - no SSH login to the node with DeCloud certificates (removed)
 #
 # RELEASE MODEL:
 # - All binaries fetched from signed GitHub Releases (cosign keyless verified)
@@ -2170,79 +2170,62 @@ run_node_authentication() {
 }
 
 # ============================================================
-# SSH CA Setup
+# SSH: the key VMs are told about, and no login with it
 # ============================================================
+# A VM's first-boot setup still expects a public "DeCloud SSH" key from its node
+# (the __CA_PUBLIC_KEY__ of the VM templates). Nothing signs with it any more: the
+# private half is deleted, so no certificate for it can ever be made.
 setup_ssh_ca() {
-    log_step "Setting up SSH Certificate Authority..."
-    
-    if [ -f "$SSH_CA_KEY_PATH" ] && [ -f "$SSH_CA_PUB_PATH" ]; then
-        log_success "SSH CA already exists"
-        return
+    log_step "Preparing the SSH public key for VM templates..."
+
+    if [ ! -f "$SSH_CA_PUB_PATH" ]; then
+        mkdir -p "$(dirname "$SSH_CA_KEY_PATH")"
+        ssh-keygen -q -t ed25519 -f "$SSH_CA_KEY_PATH" -N "" -C "DeCloud SSH CA"
+        chmod 644 "$SSH_CA_PUB_PATH"
     fi
-    
-    mkdir -p "$(dirname $SSH_CA_KEY_PATH)"
-    
-    ssh-keygen -t ed25519 -f "$SSH_CA_KEY_PATH" -N "" -C "DeCloud SSH CA" > /dev/null 2>&1
-    chmod 600 "$SSH_CA_KEY_PATH"
-    chmod 644 "$SSH_CA_PUB_PATH"
-    
-    log_success "SSH CA created"
+    rm -f "$SSH_CA_KEY_PATH"
+
+    log_success "SSH public key for VM templates ready (nothing can sign with it)"
 }
 
-setup_decloud_user() {
-    log_step "Setting up decloud user for SSH jump host..."
-    
-    if id "decloud" &>/dev/null; then
-        log_info "User 'decloud' already exists"
-    else
-        useradd -r -m -s /bin/bash -d /home/decloud decloud
-        log_success "User 'decloud' created"
-    fi
-    
-    mkdir -p /home/decloud/.ssh
-    chmod 700 /home/decloud/.ssh
-    chown -R decloud:decloud /home/decloud/.ssh
-    
-    # Set proper password hash to enable account
-    usermod -p '*' decloud 2>/dev/null || true
-}
+# Earlier versions let certificates signed by this node log in to the node itself: as
+# the user "decloud" with a normal shell, and (the key was trusted for every user) under
+# any other name. Nothing uses that path, so it is taken out, on nodes that have it too.
+# sshd keeps running with its old settings if the new ones don't check out.
+remove_ssh_certificate_login() {
+    log_step "Removing the SSH login with DeCloud certificates..."
 
-configure_decloud_sshd() {
-    log_step "Configuring SSH for certificate authentication..."
-    
     local sshd_config="/etc/ssh/sshd_config"
-    
-    # Add TrustedUserCAKeys if not present
-    if ! grep -q "TrustedUserCAKeys.*$SSH_CA_PUB_PATH" "$sshd_config" 2>/dev/null; then
-        echo "" >> "$sshd_config"
-        echo "# DeCloud SSH CA" >> "$sshd_config"
-        echo "TrustedUserCAKeys $SSH_CA_PUB_PATH" >> "$sshd_config"
-    fi
-    
-    # Add Match block for decloud user
-    if ! grep -q "Match User decloud" "$sshd_config" 2>/dev/null; then
-        cat >> "$sshd_config" << 'EOF'
-
-# DeCloud user configuration
-Match User decloud
-    PasswordAuthentication no
-    PubkeyAuthentication yes
-    AuthorizedKeysFile none
-EOF
-    fi
-    
-    # Check AllowUsers directive
-    if grep -q "^AllowUsers" "$sshd_config" 2>/dev/null; then
-        if ! grep -q "AllowUsers.*decloud" "$sshd_config" 2>/dev/null; then
-            sed -i 's/^AllowUsers.*/& decloud/' "$sshd_config"
-            log_info "Added decloud to AllowUsers"
+    if [ -f "$sshd_config" ] && grep -qE "TrustedUserCAKeys.*$SSH_CA_PUB_PATH|^Match User decloud" "$sshd_config"; then
+        local backup="$sshd_config.decloud-backup"
+        cp -p "$sshd_config" "$backup"
+        # The lines, exactly as they were added. A Match block ends at the next Match or
+        # at the end of the file, so only its own three settings go with it.
+        sed -i -e "\|^TrustedUserCAKeys $SSH_CA_PUB_PATH\$|d" \
+               -e '/^# DeCloud SSH CA$/d' \
+               -e '/^# DeCloud user configuration$/d' \
+               -e '/^Match User decloud$/,/^[^ \t]/{
+                     /^Match User decloud$/d
+                     /^[ \t]*PasswordAuthentication no$/d
+                     /^[ \t]*PubkeyAuthentication yes$/d
+                     /^[ \t]*AuthorizedKeysFile none$/d
+                   }' "$sshd_config"
+        sed -i -E '/^AllowUsers/ s/[ \t]+decloud([ \t]|$)/\1/' "$sshd_config"
+        if command -v sshd >/dev/null 2>&1 && ! sshd -t -f "$sshd_config" 2>/dev/null; then
+            cp -p "$backup" "$sshd_config"
+            log_error "sshd_config did not check out after the change; restored it. Remove the TrustedUserCAKeys line and the 'Match User decloud' block by hand."
+            return 1
         fi
+        rm -f "$backup"
+        systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || true
     fi
-    
-    # Reload SSH
-    systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || true
-    
-    log_success "SSH configured for certificate authentication"
+
+    if id decloud &>/dev/null; then
+        pkill -KILL -u decloud 2>/dev/null || true
+        userdel -r decloud 2>/dev/null || userdel decloud 2>/dev/null || true
+    fi
+
+    log_success "No SSH login with DeCloud certificates on this node"
 }
 
 # ============================================================
@@ -3019,8 +3002,7 @@ SETTINGSEOF
     
     # SSH CA
     setup_ssh_ca
-    setup_decloud_user
-    configure_decloud_sshd
+    remove_ssh_certificate_login
     
     # Application
     create_directories
@@ -3046,4 +3028,5 @@ SETTINGSEOF
     print_summary
 }
 
-main "$@"
+# Tests load the functions without installing anything.
+[ "${DECLOUD_INSTALL_SOURCE_ONLY:-}" = 1 ] || main "$@"
