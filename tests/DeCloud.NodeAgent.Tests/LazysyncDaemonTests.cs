@@ -354,8 +354,7 @@ public class LazysyncDaemonTests
     }
 
     private static LazysyncDaemon Daemon(IOrchestratorClient orchestrator, HttpClient blockStore, string storage = "") => new(
-        null!, Mock.Of<ICommandExecutor>(), orchestrator,
-        Options.Create(new LibvirtVmManagerOptions { VmStoragePath = storage }), Mock.Of<IQmpClient>(),
+        null!, null!, orchestrator, Options.Create(new LibvirtVmManagerOptions { VmStoragePath = storage }),
         Mock.Of<IObligationStateService>(), blockStore, NullLogger<LazysyncDaemon>.Instance)
     {
         FrozenDiskSocket = Path.Combine(storage, "disk.sock"),

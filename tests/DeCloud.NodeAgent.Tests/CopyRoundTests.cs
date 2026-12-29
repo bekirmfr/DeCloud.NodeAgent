@@ -6,6 +6,7 @@ using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
+using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.NodeAgent.Services;
 using DeCloud.Shared.Enums;
 using Microsoft.Data.Sqlite;
@@ -109,6 +110,22 @@ public sealed class CopyRoundTests : IAsyncLifetime
         Assert.Null(_manager.BeginCopyRound(VmId, default, stopped: true));
     }
 
+    /// <summary>A round and an export both freeze the disk, so they take turns. Other VMs don't wait.</summary>
+    [Fact]
+    public async Task TwoRoundsOfOneVm_TakeTurns()
+    {
+        var round = _manager.BeginCopyRound(VmId, default)!;
+        Assert.Null(_manager.BeginCopyRound(VmId, default));
+
+        var next = _manager.NextCopyRoundAsync(VmId, stopped: false, default);
+        Assert.False(next.IsCompleted);
+
+        round.Dispose();
+        using (Assert.IsType<CopyRound>(await next.WaitAsync(TimeSpan.FromSeconds(10))))
+            Assert.Null(_manager.BeginCopyRound(VmId, default));
+        Assert.Null(await _manager.NextCopyRoundAsync(VmId, stopped: true, default)); // it runs
+    }
+
     [Fact]
     public async Task ForcedStop_DoesNotWait()
     {
@@ -129,11 +146,10 @@ public sealed class CopyRoundTests : IAsyncLifetime
         var qmp = new Mock<IQmpClient>();
         qmp.Setup(q => q.GuestAgentPingAsync(VmId, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         qmp.Setup(q => q.FsFreezeAsync(VmId, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("timed out"));
-        var daemon = new LazysyncDaemon(
-            _manager, Mock.Of<ICommandExecutor>(), Mock.Of<IOrchestratorClient>(),
-            Options.Create(new LibvirtVmManagerOptions()), qmp.Object, Mock.Of<IObligationStateService>(), new HttpClient(), NullLogger<LazysyncDaemon>.Instance);
+        var freezer = new VmDiskFreezer(
+            Mock.Of<ICommandExecutor>(), qmp.Object, Options.Create(new LibvirtVmManagerOptions()), NullLogger<VmDiskFreezer>.Instance);
 
-        await daemon.RunUnderGuestFreezeAsync(VmId, () => Task.FromResult(0), default);
+        await freezer.RunUnderGuestFreezeAsync(VmId, () => Task.FromResult(0), default);
 
         qmp.Verify(q => q.FsThawAsync(VmId, CancellationToken.None), Times.Once);
     }

@@ -1,5 +1,4 @@
 ﻿using DeCloud.NodeAgent.Core.Interfaces;
-using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
@@ -113,10 +112,9 @@ public class LazysyncDaemon : BackgroundService
     //   pipeline continuous without saturating the source node's uplink.
 
     private readonly LibvirtVmManager _vmManager;
-    private readonly ICommandExecutor _executor;
+    private readonly VmDiskFreezer _freezer;
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly LibvirtVmManagerOptions _vmOptions;
-    private readonly IQmpClient _qmpClient;
     private readonly IObligationStateService _obligationState;
     private readonly HttpClient _blockstoreClient;
     private readonly ILogger<LazysyncDaemon> _logger;
@@ -124,19 +122,17 @@ public class LazysyncDaemon : BackgroundService
 
     public LazysyncDaemon(
         LibvirtVmManager vmManager,
-        ICommandExecutor executor,
+        VmDiskFreezer freezer,
         IOrchestratorClient orchestratorClient,
         IOptions<LibvirtVmManagerOptions> vmOptions,
-        IQmpClient qmpClient,
         IObligationStateService obligationState,
         HttpClient blockstoreClient,
         ILogger<LazysyncDaemon> logger)
     {
         _vmManager = vmManager;
-        _executor = executor;
+        _freezer = freezer;
         _orchestratorClient = orchestratorClient;
         _vmOptions = vmOptions.Value;
-        _qmpClient = qmpClient;
         _obligationState = obligationState;
         _blockstoreClient = blockstoreClient;
         _logger = logger;
@@ -354,17 +350,7 @@ public class LazysyncDaemon : BackgroundService
         await ReportAgainAsync(vm, state, blockstoreAddr, ct);
         if (onlyFirst && state.Version > 0) return;
 
-        // Use VM's storage directory. NodeAgent pre-creates the file here;
-        // AppArmor access is granted per-VM via GrantScratchAppArmorAsync.
-        // /tmp/ is blocked by the per-VM AppArmor confinement regardless.
-        // Phase J: the new overlay receives all guest writes during lazysync.
-        // disk.qcow2 (the original) becomes the frozen coherent snapshot we read.
-        var newOverlayPath = Path.Combine(_vmOptions.VmStoragePath, vm.VmId,
-            $"lazysync-overlay-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.qcow2");
-
-        // An agent that was killed in the middle of a round left the VM on its overlay.
-        if (await MergeBackAsync(vm.VmId, diskPath) is { } leftover)
-            _logger.LogWarning("VM {VmId}: merged {Overlay}, left by an interrupted round", vm.VmId, leftover);
+        await _freezer.MergeLeftoverAsync(vm.VmId, diskPath);
 
         // Version 0: none was sent yet, or the orchestrator asked for all blocks again.
         if (storeConfirms && state.Version > 0 && await IsStillBeingCopiedAsync(blockstoreAddr, vm.VmId, state.Version, ct))
@@ -374,102 +360,22 @@ public class LazysyncDaemon : BackgroundService
             return;
         }
 
-        string? newOverlayNode = null;
-        var overlayMerged = false;
-
-        try
+        // Steps 1 to 7. The VM writes to an overlay while its disk is read where it is.
+        NewVersion? version = null;
+        if (!await _freezer.WhileFrozenAsync(vm.VmId, diskPath, async () =>
+                version = await MakeVersionAsync(vm, diskPath, state, blockstoreAddr, evenIfSame: false, ct), ct))
         {
-            // ── Step 1: Coherent snapshot via blockdev-snapshot-sync ──────────────
-            var driveNode = await TryGetDriveNodeAsync(vm.VmId, ct);
-            if (driveNode == null)
-            {
-                _logger.LogWarning(
-                    "VM {VmId}: QMP drive node unavailable — skipping cycle, will retry next interval",
-                    vm.VmId);
-                return;
-            }
-
-            // Create the overlay WITHOUT a backing-file header entry.
-            // The backing relationship is wired in QEMU's block graph by
-            // blockdev-snapshot — it must not be in the qcow2 header because
-            // blockdev-add would try to open disk.qcow2 as a backing file,
-            // which fails: QEMU already holds an exclusive write lock on it.
-            var virtualSize = await GetDiskVirtualSizeAsync(diskPath, ct);
-            var createResult = await _executor.ExecuteAsync(
-                "qemu-img",
-                $"create -f qcow2 \"{newOverlayPath}\" {virtualSize}",
-                TimeSpan.FromSeconds(30), ct);
-            if (!createResult.Success)
-                throw new InvalidOperationException(
-                    $"qemu-img create overlay failed for VM {vm.VmId}: {createResult.StandardError}");
-
-            File.SetUnixFileMode(newOverlayPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite);
-
-            var chownResult = await _executor.ExecuteAsync(
-                "chown", $"libvirt-qemu:libvirt-qemu \"{newOverlayPath}\"",
-                TimeSpan.FromSeconds(5), ct);
-            if (!chownResult.Success)
-                throw new InvalidOperationException(
-                    $"chown libvirt-qemu failed for {newOverlayPath}: {chownResult.StandardError}");
-
-            await _qmpClient.GrantScratchAppArmorAsync(vm.VmId, newOverlayPath, ct);
-
-            // Freeze → snapshot → thaw. Total freeze duration: one QMP round-trip.
-            // After this call, disk.qcow2 is immutable — QEMU will never write to
-            // it again until MergeOverlayAsync merges newOverlayPath back.
-            newOverlayNode = await RunUnderGuestFreezeAsync(vm.VmId,
-                () => _qmpClient.CreateSnapshotAsync(vm.VmId, driveNode, newOverlayPath, ct),
-                ct);
-
-            _logger.LogInformation(
-                "VM {VmId}: snapshot taken — disk.qcow2 frozen, writes redirected to overlay node={Node}",
-                vm.VmId, newOverlayNode);
-
-            // Steps 2-6. disk.qcow2 does not change until the merge, so it is read where it is.
-            if (await MakeVersionAsync(vm, diskPath, state, blockstoreAddr, evenIfSame: false, ct) is not { } version)
-            {
-                _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
-                return;
-            }
-
-            // Step 7: Merge overlay back into disk.qcow2, delete overlay file.
-            // After this call: disk.qcow2 is self-contained and writable by QEMU.
-            await MergeBackAsync(vm.VmId, diskPath);
-            overlayMerged = true;
-
-            await KeepVersionAsync(vm, state, version, blockstoreAddr, ct);
+            _logger.LogWarning(
+                "VM {VmId}: QMP drive node unavailable — skipping cycle, will retry next interval", vm.VmId);
+            return;
         }
-        finally
+        if (version == null)
         {
-            // Single-exit invariant: any cycle that took a snapshot must merge
-            // the overlay back, or the guest keeps writing to an orphan overlay
-            // while disk.qcow2 stays frozen. Covers the "no changed chunks"
-            // early return and every exception path.
-            if (!overlayMerged)
-            {
-                try
-                {
-                    var merged = await MergeBackAsync(vm.VmId, diskPath);
-                    if (newOverlayNode == null)
-                    {
-                        // QEMU never got it, or has left it again.
-                        await _qmpClient.RevokeScratchAppArmorAsync(vm.VmId, newOverlayPath, CancellationToken.None);
-                        File.Delete(newOverlayPath);
-                    }
-                    else if (merged == null)
-                        _logger.LogError(
-                            "VM {VmId}: the VM was stopped during the round — what it wrote in that time is " +
-                            "only in {Overlay}", vm.VmId, newOverlayPath);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex,
-                        "VM {VmId}: merge failed — the VM still writes to {Overlay}, the next round tries again",
-                        vm.VmId, newOverlayPath);
-                }
-            }
+            _logger.LogDebug("VM {VmId}: no changed chunks this cycle", vm.VmId);
+            return;
         }
+
+        await KeepVersionAsync(vm, state, version, blockstoreAddr, ct);
     }
 
     /// <summary>
@@ -592,15 +498,6 @@ public class LazysyncDaemon : BackgroundService
             "VM {VmId}: lazysync v{Version} — {Changed} changed, {Zeroed} now zero / {Total} chunks, {Bytes} bytes",
             vm.VmId, state.Version, version.ChangedCids.Count, version.Zeroed, state.Chunks.Count, state.TotalBytes);
         return known;
-    }
-
-    /// <summary>Never cut off when the agent stops: the VM would stay on the overlay.</summary>
-    private async Task<string?> MergeBackAsync(string vmId, string diskPath)
-    {
-        var merged = await _qmpClient.MergeOverlayAsync(vmId, diskPath, CancellationToken.None);
-        if (merged != null) // not before: the VM needs the access while it writes there
-            await _qmpClient.RevokeScratchAppArmorAsync(vmId, merged, CancellationToken.None);
-        return merged;
     }
 
     private async Task<bool> NotifyBlockstoreManifestAsync(
@@ -834,132 +731,6 @@ public class LazysyncDaemon : BackgroundService
 
         // BlockStore VM API port: 5090 (BlockStoreVmSpec.ApiPort)
         return $"http://{blockstoreVm.Spec.IpAddress}:5090";
-    }
-
-    private async Task<long> GetDiskVirtualSizeAsync(string diskPath, CancellationToken ct)
-    {
-        var result = await _executor.ExecuteAsync(
-            "qemu-img", $"info --force-share --output=json \"{diskPath}\"",
-            TimeSpan.FromSeconds(30), ct);
-
-        if (!result.Success)
-            throw new Exception($"qemu-img info failed for {diskPath}: {result.StandardError}");
-
-        using var doc = JsonDocument.Parse(result.StandardOutput);
-        return doc.RootElement.GetProperty("virtual-size").GetInt64();
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════
-    // Application-consistent capture via guest agent fsfreeze
-    // ═══════════════════════════════════════════════════════════════════════
-
-    /// <summary>
-    /// Execute <paramref name="captureBody"/> inside a guest-fsfreeze /
-    /// guest-fsthaw bracket and return its result. Callers pass the minimal
-    /// operation that must happen while the guest is quiesced — in Phase H,
-    /// that's the QMP Start call which creates a drive-backup job and fixes
-    /// its copy-on-write snapshot point. The actual copy runs unfrozen in
-    /// the background, awaited via WaitForBackupJobAsync.
-    ///
-    /// Bounded freeze duration: the bracket holds for one QMP round-trip
-    /// (sub-millisecond on the same host) regardless of VM disk size or
-    /// backup data volume. Pre-Phase-H the body was the full backup copy,
-    /// which scaled with delta size and did not bound the guest write-pause.
-    ///
-    /// Best-effort: if the guest agent is unreachable or freeze fails,
-    /// runs <paramref name="captureBody"/> without freeze (crash-consistent
-    /// fallback — equivalent to pre-D+2 behaviour). Logs a warning so
-    /// repeated agent failures are visible.
-    ///
-    /// Thaw runs in a finally block. If the body throws, the guest is still
-    /// thawed before the exception propagates. If thaw itself fails after a
-    /// successful freeze, that's a logged-but-non-fatal condition — the host
-    /// can't unfreeze a guest agent that has stopped responding mid-capture,
-    /// but the guest's own fsfreeze-timeout (libvirt's domfsfreeze adds one
-    /// by default; we rely on it) will auto-thaw after a bounded interval.
-    ///
-    /// Why we bother:
-    ///   crash-consistent capture sees torn writes — file metadata says the
-    ///   file is N bytes long but the last extents may be zero-padded because
-    ///   the guest's page cache hadn't flushed when the qcow2 was sampled.
-    ///   This was observed on a migrated VM whose libnetplan.cpython-311.pyc
-    ///   had a valid header and a tail of zeros, causing cloud-init's
-    ///   init-local to throw ValueError: bad marshal data on the target.
-    /// </summary>
-    internal async Task<T> RunUnderGuestFreezeAsync<T>(
-        string vmId, Func<Task<T>> captureBody, CancellationToken ct)
-    {
-        // Cheap precheck — skip the whole dance if the agent isn't responding.
-        // Avoids a 30s timeout per cycle for VMs without qemu-guest-agent.
-        var agentOk = await _qmpClient.GuestAgentPingAsync(vmId, ct);
-        if (!agentOk)
-        {
-            _logger.LogWarning(
-                "VM {VmId}: guest agent unresponsive — capturing crash-consistent " +
-                "(application-level data may be torn until agent recovers)",
-                vmId);
-            return await captureBody();
-        }
-
-        var mayBeFrozen = false;
-        try
-        {
-            try
-            {
-                // Also when the answer never comes: the guest may still have frozen, and
-                // nothing but a thaw lets it write again. Thawing is harmless otherwise.
-                mayBeFrozen = true;
-                var count = await _qmpClient.FsFreezeAsync(vmId, ct);
-                if (count == 0)
-                    _logger.LogWarning(
-                        "VM {VmId}: fsfreeze returned 0 filesystems — proceeding without freeze",
-                        vmId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "VM {VmId}: fsfreeze failed — capturing crash-consistent", vmId);
-            }
-
-            // The body is awaited inside the try; its result is held while the
-            // finally runs (thaw), then returned. Exceptions from the body
-            // propagate after the finally, still leaving the guest thawed.
-            return await captureBody();
-        }
-        finally
-        {
-            if (mayBeFrozen)
-            {
-                try
-                {
-                    await _qmpClient.FsThawAsync(vmId, CancellationToken.None);
-                }
-                catch (Exception ex)
-                {
-                    // Cannot rethrow from finally without masking the body's exception.
-                    _logger.LogError(ex,
-                        "VM {VmId}: fsthaw failed — the guest may be unable to write", vmId);
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Returns the QEMU block node name for a VM's primary disk, or null if
-    /// QMP is unavailable (VM starting, stopped, or not a KVM guest).
-    /// Failure is non-fatal — caller falls back to full export.
-    /// </summary>
-    private async Task<string?> TryGetDriveNodeAsync(string vmId, CancellationToken ct)
-    {
-        try
-        {
-            return await _qmpClient.GetPrimaryDriveNodeAsync(vmId, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "VM {VmId}: QMP GetPrimaryDriveNode failed", vmId);
-            return null;
-        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════

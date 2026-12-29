@@ -12,6 +12,7 @@ using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.Auth;
 using DeCloud.NodeAgent.Infrastructure.Services.CloudInit;
+using DeCloud.NodeAgent.Infrastructure.Services.Exports;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.NodeAgent.Infrastructure.Services.State;
 using DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
@@ -354,9 +355,15 @@ builder.Services.AddSingleton<ICsamScanner, NullCsamScanner>();
 
 // Lazysync daemon — continuous overlay disk replication to local BlockStore VM
 builder.Services.AddSingleton<IQmpClient, QmpClient>();
+builder.Services.AddSingleton<VmDiskFreezer>();
 builder.Services.AddHttpClient<LazysyncDaemon>()
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddHostedService<LazysyncDaemon>();
+
+// Images of VMs that their owners can download
+builder.Services.AddSingleton<IVmImageMaker, VmImageMaker>();
+builder.Services.AddSingleton<VmExporter>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<VmExporter>());
 
 // =====================================================
 // Security services for port validation and auditing

@@ -1,15 +1,17 @@
 namespace DeCloud.NodeAgent.Infrastructure.Libvirt;
 
 /// <summary>
-/// A copy round of one VM. While it runs, the VM writes to an overlay instead of its disk;
-/// a VM that is shut down before the overlay is merged loses those writes.
+/// A round in which one VM's disk is read, for its copies or for an export. While it runs, the
+/// VM writes to an overlay instead of its disk; one that is shut down before the overlay is
+/// merged loses those writes.
 /// </summary>
-public sealed class CopyRound(string vmId, CancellationToken agentStopping) : IDisposable
+public sealed class CopyRound(CancellationToken agentStopping) : IDisposable
 {
     private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(agentStopping);
     private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public string VmId => vmId;
+    /// <summary>Completes when the overlay is merged.</summary>
+    public Task Over => _over.Task;
 
     /// <summary>Cancelled when the round has to end early.</summary>
     public CancellationToken Token => _stop.Token;
