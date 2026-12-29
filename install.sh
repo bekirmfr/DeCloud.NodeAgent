@@ -2787,6 +2787,30 @@ make_hyperlink() {
 # Summary
 # ============================================================
 print_summary() {
+    local service="Installed & Running"
+    systemctl is-active --quiet decloud-node-agent || service="Installed, NOT running (sudo journalctl -u decloud-node-agent -n 50)"
+
+    # A registered node (this was an update) needs no first-time steps.
+    if [ -f /etc/decloud/credentials ]; then
+        echo ""
+        echo "╔══════════════════════════════════════════════════════════════╗"
+        echo "║           ✅ Update Complete!                               ║"
+        echo "╚══════════════════════════════════════════════════════════════╝"
+        echo ""
+        echo "    Version:       $(cat "$CURRENT_VERSION_FILE")"
+        echo "    Node Agent:    ${service}"
+        if [ -f /etc/decloud/logged-out ]; then
+            echo "    Status:        Registered, logged out (gets no new VMs)"
+            echo ""
+            echo -e "    Log in again:  ${BOLD}sudo decloud login${NC}"
+        else
+            echo "    Status:        Registered, logged in"
+        fi
+        echo -e "    Details:       ${BOLD}decloud status${NC}"
+        echo ""
+        return
+    fi
+
     echo ""
     echo "╔══════════════════════════════════════════════════════════════╗"
     echo "║           ✅ Installation Complete!                         ║"
@@ -2794,9 +2818,8 @@ print_summary() {
     echo ""
     echo "  Installation Summary:"
     echo "  ─────────────────────────────────────────────────────────────"
-    echo "    Node Agent:    Installed & Running"
+    echo "    Node Agent:    ${service}"
     echo "    Status:        Awaiting Authentication"
-    echo "    Public IP:     ${PUBLIC_IP}"
 
     # GPU summary
     if [ "$GPU_MODE" != "none" ]; then
