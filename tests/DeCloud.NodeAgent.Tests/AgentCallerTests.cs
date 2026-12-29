@@ -32,12 +32,15 @@ public class AgentCallerTests
 
     /// <summary>Runs one request through the middleware; returns the status, 200 if it got through.</summary>
     private static async Task<int> Call(string ip, string? presentedKey, string? nodeKey, AgentCaller endpointServes,
-        bool https = false)
+        bool https = false, string? tenantProof = null, string? vmId = null, string? port = null)
     {
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = IPAddress.Parse(ip);
         context.Request.IsHttps = https;
         if (presentedKey != null) context.Request.Headers[AgentCallerMiddleware.KeyHeader] = presentedKey;
+        if (tenantProof != null) context.Request.Headers[TenantTraffic.Header] = tenantProof;
+        if (vmId != null) context.Request.RouteValues["vmId"] = vmId;
+        if (port != null) context.Request.RouteValues["port"] = port;
         context.SetEndpoint(new Endpoint(null,
             new EndpointMetadataCollection(new AllowCallersAttribute(endpointServes)), "test"));
 
@@ -98,6 +101,57 @@ public class AgentCallerTests
         Assert.Equal(200, await Call("192.168.122.57", null, NodeKey, AgentCaller.Bridge));
     }
 
+    // ── Visitors of a VM's web address ──────────────────────────────────────
+
+    private const AgentCaller WebForwarding = AgentCaller.Orchestrator | AgentCaller.Tenant;
+    private static readonly string Proof = TenantTraffic.For(NodeKey, "vm-a", "80");
+
+    private static Task<int> Visitor(AgentCaller endpointServes, string? vmId, string? port,
+        string? proof = null, bool https = true, string? nodeKey = NodeKey) =>
+        Call("203.0.113.9", null, nodeKey, endpointServes, https, proof ?? Proof, vmId, port);
+
+    [Fact]
+    public async Task A_visitor_reaches_the_website_the_proof_was_made_for() =>
+        Assert.Equal(200, await Visitor(WebForwarding, "vm-a", "80"));
+
+    [Theory]
+    [InlineData("vm-b", "80")]    // another customer's VM
+    [InlineData("vm-a", "22")]    // another port of the same VM
+    [InlineData("vm-a", "080")]   // the same port, spelled differently
+    [InlineData("VM-A", "80")]
+    [InlineData(null, null)]      // an endpoint that is not about a VM's port at all
+    public async Task The_proof_opens_nothing_else(string? vmId, string? port) =>
+        Assert.Equal(403, await Visitor(WebForwarding, vmId, port));
+
+    [Fact]
+    public async Task The_proof_does_not_open_endpoints_that_do_not_serve_visitors()
+    {
+        // Where a path with "../" lands: commands, SSH certificates, a terminal. Same VM and
+        // port in the route or not, these endpoints are the orchestrator's alone.
+        Assert.Equal(403, await Visitor(AgentCaller.Orchestrator, "vm-a", "80"));
+        Assert.Equal(403, await Visitor(AgentCaller.Orchestrator | AgentCaller.Local, null, null));
+    }
+
+    [Fact]
+    public async Task The_proof_is_not_the_node_key_and_the_node_key_is_not_a_proof()
+    {
+        Assert.NotEqual(NodeKey, Proof);
+        Assert.Equal(403, await Call("203.0.113.9", Proof, NodeKey, AgentCaller.Orchestrator, https: true));
+        Assert.Equal(403, await Visitor(WebForwarding, "vm-a", "80", proof: NodeKey));
+    }
+
+    [Fact]
+    public async Task A_visitor_is_refused_over_plain_http_and_before_the_node_has_a_key()
+    {
+        Assert.Equal(403, await Visitor(WebForwarding, "vm-a", "80", https: false));
+        Assert.Equal(403, await Visitor(WebForwarding, "vm-a", "80", nodeKey: null));
+        Assert.Equal(403, await Visitor(WebForwarding, "vm-a", "80", proof: ""));
+    }
+
+    [Fact]
+    public async Task The_orchestrator_still_reaches_the_web_forwarding_with_the_node_key() =>
+        Assert.Equal(200, await Call("203.0.113.9", NodeKey, NodeKey, WebForwarding, https: true));
+
     private static readonly Type[] Controllers = typeof(AgentCallerMiddleware).Assembly.GetTypes()
         .Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract)
         .ToArray();
@@ -132,5 +186,16 @@ public class AgentCallerTests
         Assert.NotEmpty(actions);
         foreach (var action in actions)
             Assert.False(Allowed(controller, action).HasFlag(AgentCaller.Bridge), $"{controllerName}.{action.Name} is open to the bridge");
+    }
+
+    [Fact]
+    public void Visitors_are_served_by_the_web_forwarding_only()
+    {
+        var open = Controllers
+            .SelectMany(c => c.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(m => Allowed(c, m).HasFlag(AgentCaller.Tenant))
+                .Select(m => $"{c.Name}.{m.Name}"))
+            .ToList();
+        Assert.Equal(["GenericProxyController.ProxyHttp"], open);
     }
 }

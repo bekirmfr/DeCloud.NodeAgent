@@ -6,10 +6,10 @@ using DeCloud.NodeAgent.Core.Interfaces.State;
 namespace DeCloud.NodeAgent.Security;
 
 /// <summary>
-/// Who may call an agent endpoint. Every caller of port 5100 is one of three:
-/// this machine (the decloud CLI, the dashboard), a VM on the libvirt bridge
-/// (system VMs fetching artifacts, state and keys), or the orchestrator (its
-/// own calls, and its Caddy forwarding tenant web traffic).
+/// Who may call an agent endpoint: this machine (the decloud CLI, the dashboard),
+/// a VM on the libvirt bridge (system VMs fetching artifacts, state and keys), the
+/// orchestrator (its own calls), or a visitor of a VM's web address whom the
+/// orchestrator's Caddy passes on.
 /// </summary>
 [Flags]
 public enum AgentCaller
@@ -18,6 +18,12 @@ public enum AgentCaller
     Local = 1,
     Bridge = 2,
     Orchestrator = 4,
+
+    /// <summary>
+    /// A visitor of a VM's web address, passed on by the orchestrator's Caddy. The proof
+    /// that comes with it is good for one VM and one port only (<see cref="TenantTraffic"/>).
+    /// </summary>
+    Tenant = 8,
 }
 
 /// <summary>
@@ -43,9 +49,8 @@ public sealed class AllowCallersAttribute(AgentCaller callers) : Attribute
 public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCallerMiddleware> logger)
 {
     /// <summary>
-    /// Header that carries this node's key on the orchestrator's calls (and on the
-    /// tenant traffic its Caddy forwards). The HTTP proxy strips it before anything
-    /// reaches a VM.
+    /// Header that carries this node's key on the orchestrator's own calls. Visitors'
+    /// traffic never carries it (see <see cref="TenantTraffic"/>).
     /// </summary>
     public const string KeyHeader = "X-DeCloud-Agent-Key";
 
@@ -60,6 +65,17 @@ public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCal
         var allowed = context.GetEndpoint()?.Metadata.GetMetadata<AllowCallersAttribute>()?.Callers
                       ?? AgentCaller.Local;
         var caller = Caller(context, nodeState.AgentKey);
+
+        // A visitor's request counts only where the endpoint serves visitors, and only for
+        // the VM and port its proof was made for. Whatever path the visitor invents, the
+        // proof fits nothing else.
+        if (caller == AgentCaller.None && allowed.HasFlag(AgentCaller.Tenant) && context.Request.IsHttps &&
+            TenantTraffic.Matches(
+                context.Request.Headers[TenantTraffic.Header].ToString(), nodeState.AgentKey,
+                context.Request.RouteValues["vmId"] as string, context.Request.RouteValues["port"] as string))
+        {
+            caller = AgentCaller.Tenant;
+        }
 
         if ((allowed & caller) == 0)
         {
@@ -112,4 +128,26 @@ public sealed class AgentCallerMiddleware(RequestDelegate next, ILogger<AgentCal
         // Caddy have reason to call from there.
         return AgentCaller.Orchestrator;
     }
+}
+
+/// <summary>
+/// The proof on a visitor's request to a VM's web address. The orchestrator makes one per
+/// VM and port from this node's key (HMAC-SHA256, the key never travels with visitors'
+/// traffic) and its Caddy adds it. The node makes the same from the VM and port that the
+/// request was routed to, so the proof for one VM's website opens nothing else on the node.
+/// Keep in step with the orchestrator's NodeAgentKeys.ForTenantTraffic.
+/// </summary>
+public static class TenantTraffic
+{
+    public const string Header = "X-DeCloud-Tenant-Key";
+
+    public static string For(string agentKey, string vmId, string port) =>
+        Convert.ToHexString(HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(agentKey),
+            Encoding.UTF8.GetBytes($"decloud-tenant-traffic|{vmId}|{port}"))).ToLowerInvariant();
+
+    /// <summary>Constant-time. Anything missing: no match.</summary>
+    public static bool Matches(string? presented, string? agentKey, string? vmId, string? port) =>
+        !string.IsNullOrEmpty(agentKey) && !string.IsNullOrEmpty(vmId) && !string.IsNullOrEmpty(port) &&
+        AgentCallerMiddleware.KeyMatches(presented, For(agentKey, vmId, port));
 }
