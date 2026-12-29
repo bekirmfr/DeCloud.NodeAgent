@@ -1,7 +1,6 @@
 using DeCloud.NodeAgent.Services;
 using System.Diagnostics;
 using DeCloud.NodeAgent.Core.Interfaces;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.Exports;
 using DeCloud.NodeAgent.Infrastructure.Services.Lines;
@@ -75,7 +74,6 @@ public static class SimAgentHost
         Replace<IVmManager, SimulatedVmManager>(services);
         Replace<IResourceDiscoveryService, SimulatedResourceDiscovery>(services);
         Replace<INetworkManager, NoopNetworkManager>(services);
-        Replace<IUserWireGuardManager, NoopUserWireGuardManager>(services);
         Replace<INatRuleManager, NoopNatRuleManager>(services);
         Replace<IPortForwardingManager, NoopPortForwardingManager>(services);
         Replace<ICommandExecutor, RefusingCommandExecutor>(services);

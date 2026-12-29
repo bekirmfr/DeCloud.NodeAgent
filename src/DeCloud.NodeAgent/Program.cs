@@ -2,12 +2,10 @@ using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Interfaces.SystemVm;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.Shared.Json;
 using DeCloud.NodeAgent.Core.Settings;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Network;
-using DeCloud.NodeAgent.Infrastructure.Network.UserNetwork;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.Lines;
@@ -304,7 +302,6 @@ builder.Services.AddSingleton<IVmDeploymentPipeline, VmDeploymentPipeline>();
 // Network Services
 // =====================================================
 builder.Services.AddSingleton<INetworkManager, WireGuardNetworkManager>();
-builder.Services.AddSingleton<IUserWireGuardManager, UserWireGuardManager>();
 builder.Services.AddSingleton<ICloudInitCleaner, CloudInitCleaner>();
 builder.Services.AddSingleton<IEphemeralSshKeyService, EphemeralSshKeyService>();
 builder.Services.AddSingleton<IVmGuestDiagnostics, VmGuestDiagnostics>();

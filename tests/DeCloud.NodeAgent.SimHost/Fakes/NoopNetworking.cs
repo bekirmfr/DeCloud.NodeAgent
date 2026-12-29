@@ -1,14 +1,12 @@
 using System.Collections.Concurrent;
 using DeCloud.NodeAgent.Core.Interfaces;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.NodeAgent.Core.Models;
-using DeCloud.NodeAgent.Core.Models.UserNetwork;
 using DeCloud.NodeAgent.Infrastructure.Services;
 
 namespace DeCloud.NodeAgent.SimHost.Fakes;
 
 // In the simulated stack no packets flow: these stand-ins accept every networking
-// request and remember just enough state for the agent's own logic (IP allocation,
+// request and remember just enough state for the agent's own logic (for example
 // "does this rule exist") to behave consistently. Real WireGuard, iptables and
 // relay paths are out of scope for level one (see the design doc, section 9).
 
@@ -23,62 +21,6 @@ public sealed class NoopNetworkManager : INetworkManager
     public Task<string> CreateVmNetworkAsync(string vmId, VmNetworkConfig config, CancellationToken ct = default) => Task.FromResult($"sim-{vmId[..Math.Min(8, vmId.Length)]}");
     public Task DeleteVmNetworkAsync(string vmId, CancellationToken ct = default) => Task.CompletedTask;
     public Task<bool> StartWireGuardInterfaceAsync(string interfaceName, CancellationToken ct = default) => Task.FromResult(true);
-}
-
-public sealed class NoopUserWireGuardManager : IUserWireGuardManager
-{
-    private readonly ConcurrentDictionary<string, UserWireGuardConfig> _networks = new();
-    private int _nextSubnet;
-
-    public Task<UserWireGuardConfig> EnsureUserNetworkAsync(string userId, CancellationToken ct = default)
-        => Task.FromResult(_networks.GetOrAdd(userId, id =>
-        {
-            var n = Interlocked.Increment(ref _nextSubnet);
-            return new UserWireGuardConfig
-            {
-                UserId = id,
-                InterfaceName = $"wg-u{n}",
-                Subnet = $"10.200.{n}",
-                LocalIp = $"10.200.{n}.1",
-                CreatedAt = DateTime.UtcNow,
-                LastModified = DateTime.UtcNow,
-            };
-        }));
-
-    public async Task<string> AllocateVmIpAsync(string userId, string vmId, CancellationToken ct = default)
-    {
-        var net = await EnsureUserNetworkAsync(userId, ct);
-        lock (net)
-        {
-            var existing = net.VmPeers.FirstOrDefault(p => p.VmId == vmId);
-            if (existing != null) return existing.VmIp;
-            var ip = $"{net.Subnet}.{net.VmPeers.Count + 2}";
-            net.VmPeers.Add(new VmPeerInfo { VmId = vmId, VmIp = ip });
-            return ip;
-        }
-    }
-
-    public Task AddVmPeerAsync(string userId, string vmId, string vmIp, CancellationToken ct = default) => Task.CompletedTask;
-
-    public Task RemoveVmPeerAsync(string userId, string vmId, CancellationToken ct = default)
-    {
-        if (_networks.TryGetValue(userId, out var net))
-            lock (net) net.VmPeers.RemoveAll(p => p.VmId == vmId);
-        return Task.CompletedTask;
-    }
-
-    public Task CleanupUserNetworkIfEmptyAsync(string userId, CancellationToken ct = default)
-    {
-        if (_networks.TryGetValue(userId, out var net) && net.VmPeers.Count == 0)
-            _networks.TryRemove(userId, out _);
-        return Task.CompletedTask;
-    }
-
-    public Task<UserWireGuardConfig?> GetUserNetworkAsync(string userId, CancellationToken ct = default)
-        => Task.FromResult(_networks.TryGetValue(userId, out var net) ? net : null);
-
-    public Task<List<UserWireGuardConfig>> ListUserNetworksAsync(CancellationToken ct = default)
-        => Task.FromResult(_networks.Values.ToList());
 }
 
 public sealed class NoopNatRuleManager : INatRuleManager
