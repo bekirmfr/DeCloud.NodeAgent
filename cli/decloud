@@ -1187,6 +1187,128 @@ _pricing_push_to_orchestrator() {
     fi
 }
 
+# Extra terms that customers must accept to run on this node. They live only on the
+# orchestrator, where the website changes the same ones; so does the list of uses, so
+# that a new one needs no new version of this program.
+cmd_terms() {
+    local forbid="" allow="" link="" set_link=false reset=false changing=false
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --forbid|--allow|--link)
+                if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
+                    log_error "$1 needs a value"
+                    exit $EXIT_USAGE
+                fi
+                case "$1" in
+                    --forbid) forbid+=",$2" ;;
+                    --allow)  allow+=",$2" ;;
+                    --link)   link="$2"; set_link=true ;;
+                esac
+                changing=true; shift 2 ;;
+            --reset) reset=true; shift ;;
+            -h|--help)
+                cat << EOF
+Usage: $SCRIPT_NAME terms [options]
+
+What customers must accept to run on this node, because you or your hosting
+provider forbids it. Without options it shows the terms. They count for VMs
+that come from now on; the owners of VMs already here are asked to accept.
+
+Options:
+  --forbid <use,...>   Forbid these uses
+  --allow <use,...>    Allow these uses again
+  --link <https://..>  Link to the conditions of your hosting provider ("none" removes it)
+  --reset              Allow everything again and remove the link
+
+Examples:
+  sudo $SCRIPT_NAME terms
+  sudo $SCRIPT_NAME terms --forbid crypto-mining,bulk-email
+  sudo $SCRIPT_NAME terms --allow bulk-email --link https://host.example/terms
+
+'sudo $SCRIPT_NAME terms' lists all uses.
+EOF
+                exit $EXIT_SUCCESS ;;
+            *)
+                log_error "Unknown option: $1"
+                echo "Run '$SCRIPT_NAME terms --help' for usage"
+                exit $EXIT_USAGE ;;
+        esac
+    done
+
+    if $reset && $changing; then
+        log_error "--reset can't be combined with other options"
+        exit $EXIT_USAGE
+    fi
+
+    check_root
+    check_authenticated
+
+    local terms; terms=$(_terms_call GET) || exit $EXIT_API_ERROR
+
+    if $reset; then
+        terms=$(_terms_call PUT '{}') || exit $EXIT_API_ERROR
+        log_success "Terms saved"
+    elif $changing; then
+        local wrong payload
+        wrong=$(jq -r --arg f "$forbid" --arg a "$allow" '
+            def names: split(",") | map(gsub("\\s"; "") | select(. != "")) | unique;
+            ($f | names) as $f | ($a | names) as $a |
+            (($f + $a | unique) - .uses | map("There is no use named \(.). ")) +
+            (($f - ($f - $a)) | map("\(.) is both forbidden and allowed. ")) | add // ""' <<< "$terms")
+        if [[ -n "$wrong" ]]; then
+            log_error "$wrong"
+            echo "Uses: $(jq -r '.uses | join(", ")' <<< "$terms")" >&2
+            exit $EXIT_USAGE
+        fi
+        payload=$(jq -c --arg f "$forbid" --arg a "$allow" --arg link "$link" --argjson setLink "$set_link" '
+            def names: split(",") | map(gsub("\\s"; "") | select(. != ""));
+            {
+                forbidden: ((.forbidden + ($f | names)) - ($a | names) | unique),
+                conditionsUrl: (if $setLink | not then .conditionsUrl elif $link == "none" then null else $link end)
+            }' <<< "$terms")
+        terms=$(_terms_call PUT "$payload") || exit $EXIT_API_ERROR
+        log_success "Terms saved"
+    fi
+
+    echo ""
+    echo -e "${BOLD}Extra terms of this node${NC}"
+    jq -r '
+        def shown: if length == 0 then "nothing" else join(", ") end;
+        "  Forbidden   \(.forbidden | shown)",
+        "  Allowed     \(.uses - .forbidden | shown)",
+        "  Conditions  \(.conditionsUrl // "no link")"' <<< "$terms"
+    echo ""
+}
+
+# Internal: read or save this node's terms. Prints the orchestrator's answer.
+_terms_call() {
+    local method="$1" payload="${2:-}"
+    local url; url=$(get_orchestrator_url)
+    if [[ -z "$url" ]]; then
+        log_error "No orchestrator URL in $SETTINGS_FILE"
+        return 1
+    fi
+
+    local answer http_code
+    answer=$(curl -s -w '\n%{http_code}' -X "$method" --connect-timeout 10 --max-time 30 \
+        -H @<(printf 'Authorization: Bearer %s\n' "$(get_api_key)") \
+        ${payload:+-H "Content-Type: application/json" -d "$payload"} \
+        "${url}/api/nodes/me/terms") || true
+    http_code="${answer##*$'\n'}"
+    answer="${answer%$'\n'*}"
+
+    case "$http_code" in
+        2*)  printf '%s' "$answer"; return 0 ;;
+        400) log_error "$(jq -r '.error // "The orchestrator refused these terms"' <<< "$answer" 2>/dev/null || echo "The orchestrator refused these terms")" ;;
+        401|403) log_error "The orchestrator refused this node's key. Run: sudo $SCRIPT_NAME register" ;;
+        404) log_error "The orchestrator doesn't know this node, or is too old for extra terms" ;;
+        000|"") log_error "The orchestrator at $url can't be reached" ;;
+        *)   log_error "The orchestrator answered with an error (HTTP $http_code)" ;;
+    esac
+    return 1
+}
+
 # ============================================================================
 # AUTHENTICATION COMMANDS
 # ============================================================================
@@ -3328,6 +3450,11 @@ ${BOLD}NODE LIFECYCLE:${NC}
       --gpu <rate>            GPU VRAM rate per GB per hour (e.g. 0.008)
       --reset                 Remove custom pricing, revert to platform defaults
       --show                  Show configured and effective (floor-clamped) rates
+    terms [options]         Show or set what customers must accept to run on this node
+      --forbid <use,...>      Forbid uses, e.g. crypto-mining,bulk-email
+      --allow <use,...>       Allow uses again
+      --link <https://..>     Link to your hosting provider's conditions (none removes it)
+      --reset                 Allow everything again and remove the link
 
 ${BOLD}STATUS & INFORMATION:${NC}
     status                  Show comprehensive node status
@@ -3520,6 +3647,7 @@ main() {
         configure)    cmd_configure  "$@" ;;
         allocate)     cmd_allocate   "$@" ;;
         pricing)      cmd_pricing    "$@" ;;
+        terms)        cmd_terms      "$@" ;;
         status)       cmd_status     "$@" ;;
         info)         cmd_info       "$@" ;;
         resources)    cmd_resources  "$@" ;;

@@ -425,6 +425,21 @@ is optional for operators who accept the defaults.
     ~21 compute points, ~24.6 GB RAM, ~400 GB storage, 2 GPUs
 ```
 
+### `decloud terms`
+
+Shows or sets what customers must accept to run on this node, because the
+operator or their hosting provider forbids it. Nothing is forbidden by default.
+
+| Aspect | Detail |
+| --- | --- |
+| **Inputs** | `--forbid <use,...>`, `--allow <use,...>`, `--link <https://..>` (`none` removes it), `--reset`; without options it shows the terms |
+| **State change** | None, works in every state after `register` |
+| **Side effects** | None on the node: the terms live only on the orchestrator, where the website changes the same ones |
+| **Network** | `GET` and `PUT /api/nodes/me/terms` (JWT-authenticated); the answer also lists all uses that can be forbidden |
+
+New terms count for VMs that are placed from then on. VMs that already run on
+the node stay, and their owners are asked to accept the terms or to move.
+
 ### Why allocation is a percentage, not absolute points
 
 On first registration, compute points don't exist yet — the node
