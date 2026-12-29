@@ -36,6 +36,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     private readonly IResourceDiscoveryService _resourceDiscovery;
     private readonly INodeStateService _nodeState;
     private readonly DeCloud.NodeAgent.Security.AgentTls _agentTls;
+    private readonly NetworkSpeedTest _networkSpeedTest;
     private readonly IVmManager _vmManager;
     private readonly IObligationStateService _obligationState;
     private readonly ISystemVmService _systemVmService;
@@ -86,8 +87,10 @@ public partial class OrchestratorClient : IOrchestratorClient
         INodeMetadataService nodeMetadata,
         CommandQueue pendingCommands,
         DeCloud.NodeAgent.Security.AgentTls agentTls,
+        NetworkSpeedTest networkSpeedTest,
         ILogger<OrchestratorClient> logger)
     {
+        _networkSpeedTest = networkSpeedTest;
         _agentTls = agentTls;
         _httpClient = httpClient;
         _logger = logger;

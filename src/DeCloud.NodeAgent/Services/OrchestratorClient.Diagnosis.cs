@@ -346,6 +346,10 @@ public partial class OrchestratorClient
                     "The CPU speed test did not run, so the node was not evaluated and keeps its earlier score. " +
                     "It needs the sysbench tool; the agent's log has the exact error.");
 
+            // Before the evaluation, which decides with the speed whether this node can be a relay.
+            var (speed, problem) = await _networkSpeedTest.RunAsync(
+                _httpClient.BaseAddress!, _httpClient.DefaultRequestHeaders.Authorization, ct);
+
             _logger.LogInformation("Requesting evaluation from orchestrator...");
 
             var response = await _httpClient.PostAsJsonAsync(
@@ -467,7 +471,7 @@ public partial class OrchestratorClient
                     peers.Count);
             }
 
-            return evalResponse;
+            return evalResponse with { NetworkSpeed = speed, NetworkTestProblem = problem };
         }
         catch (BenchmarkFailedException)
         {

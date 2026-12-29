@@ -1,3 +1,4 @@
+using DeCloud.NodeAgent.Services;
 using System.Diagnostics;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
@@ -89,6 +90,8 @@ public static class SimAgentHost
         }
 
         services.AddOptions<SimOptions>().BindConfiguration("Sim");
+        services.AddTransient<SimulatedLine>();
+        services.AddHttpClient<NetworkSpeedTest>().AddHttpMessageHandler<SimulatedLine>();
         services.AddHostedService(sp => (SimulatedVmManager)sp.GetRequiredService<IVmManager>());
         services.AddHostedService<SimulatedReplication>();
     }

@@ -2218,7 +2218,7 @@ cmd_evaluate() {
     echo ""
     if ! check_service_running; then log_error "Service not running"; exit $EXIT_ERROR; fi
 
-    log_info "Requesting evaluation from orchestrator (benchmark + obligations)..."
+    log_info "Measuring the processor and the network, then evaluating. This takes about a minute..."
     echo ""
 
     local result
@@ -2233,6 +2233,15 @@ cmd_evaluate() {
         echo "  Capped Score:     $(echo "$eval" | jq -r '.cappedBenchmarkScore // "N/A"')"
         printf "  Points per Core:  %s\n" "$(echo "$eval" | jq -r '.pointsPerCore      // "N/A"')"
         echo -e "  Highest Tier:     $(echo "$eval" | jq -r '.highestTier        // "N/A"')"
+
+        echo ""
+        echo -e "${BOLD}Network speed, measured by the orchestrator:${NC}"
+        if echo "$result" | jq -e '.networkSpeed' >/dev/null; then
+            echo "$result" | jq -r '.networkSpeed | def mbps: . / 100000 | round / 10;
+                "  Download:         \(.downloadBitsPerSecond | mbps) Mbps", "  Upload:           \(.uploadBitsPerSecond | mbps) Mbps"'
+        else
+            log_warn "Not measured: $(echo "$result" | jq -r '.networkTestProblem // "unknown reason"'). An earlier result stays."
+        fi
 
         local oblig_count; oblig_count=$(echo "$result" | jq '.obligations // [] | length')
         if [[ "$oblig_count" -gt 0 ]]; then
