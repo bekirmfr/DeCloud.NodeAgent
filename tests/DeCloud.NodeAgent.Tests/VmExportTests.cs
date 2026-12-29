@@ -171,6 +171,7 @@ public sealed class VmExportTests : IDisposable
         await repository.SaveVmAsync(_vm);
 
         var commands = new Mock<ICommandExecutor>();
+        commands.Setup(c => c.ExecuteAsync("ip", It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new CommandResult());
         commands.Setup(c => c.ExecuteAsync("virsh", It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult { StandardOutput = " vnet3  network  default  virtio  52:54:00:AB:CD:EF" });
         var resources = new Mock<IResourceDiscoveryService>();
@@ -181,7 +182,7 @@ public sealed class VmExportTests : IDisposable
         });
         var manager = new LibvirtVmManager(
             commands.Object, Mock.Of<IImageManager>(), Mock.Of<ICloudInitCleaner>(), options, repository,
-            Mock.Of<Core.Interfaces.UserNetwork.IUserWireGuardManager>(), Mock.Of<Core.Interfaces.State.INodeStateService>(),
+            Mock.Of<Core.Interfaces.State.INodeStateService>(),
             Mock.Of<Core.Interfaces.State.IObligationStateService>(),
             new GpuProxyService(commands.Object, resources.Object, NullLogger<GpuProxyService>.Instance), NullLogger<LibvirtVmManager>.Instance);
         await manager.InitializeAsync();

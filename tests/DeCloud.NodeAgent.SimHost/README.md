@@ -15,7 +15,7 @@ and nothing in `src/` references this project.
 |---|---|
 | Registration with a signed operator declaration (same message as `decloud register`) | `SimulatedVmManager`: VMs live in memory and the agent's SQLite; they go Provisioning → Running after `VmBootSeconds` and report every service Ready |
 | Login, heartbeats, settings-drift hash, command polling | `SimulatedResourceDiscovery`: reports the hardware in `Sim:*` |
-| Obligations, system templates, system-VM reconciler, artifact cache (downloads and verifies the real DHT binary) | `NoopNetworkManager`, `NoopUserWireGuardManager`, `NoopNatRuleManager`, `NoopPortForwardingManager`: keep state in memory, touch nothing |
+| Obligations, system templates, system-VM reconciler, artifact cache (downloads and verifies the real DHT binary) | `NoopNetworkManager`, `NoopNatRuleManager`, `NoopPortForwardingManager`: keep state in memory, touch nothing |
 | BlockStore obligation and its system VM (only with `StorageGb` of 100 or more) | `SimulatedReplication`: joins the orchestrator as the DHT and BlockStore VMs, reports a list of blocks for each replicated VM, and answers "which of these blocks do you have?" on port 5090 (block store) and "who has this block?" on port 8080 (DHT). No block is stored or sent |
 | Port security validation, audit log, API on port 5100 | `RefusingCommandExecutor`: every shell command fails (exit 127) and is logged as `Sim: refused host command` |
 

@@ -10,7 +10,6 @@ using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -52,6 +51,7 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
                 "destroy" => _destroy,
                 "dominfo" => _dominfo,
                 "shutdown" => _shutdown,
+                "-br" => new CommandResult { StandardOutput = "wg-relay   UNKNOWN  <UP>\nwg-user-0xE5fa5  UNKNOWN  <UP>\n" },
                 _ => new CommandResult(),
             });
 
@@ -63,7 +63,7 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
                 VmStoragePath = _storage,
                 ImageCachePath = Path.Combine(_storage, "images"),
             }),
-            _repository, Mock.Of<IUserWireGuardManager>(), Mock.Of<INodeStateService>(),
+            _repository, Mock.Of<INodeStateService>(),
             Mock.Of<IObligationStateService>(),
             new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
@@ -88,6 +88,13 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
         SqliteConnection.ClearAllPools();
         Directory.Delete(_storage, recursive: true);
         return Task.CompletedTask;
+    }
+
+    [Fact]
+    public void What_earlier_versions_left_in_the_way_of_customers_VMs_is_removed_at_the_start()
+    {
+        _commands.Verify(c => c.ExecuteAsync("ip", "link delete wg-user-0xE5fa5", It.IsAny<CancellationToken>()), Times.Once);
+        _commands.Verify(c => c.ExecuteAsync("ip", It.Is<string>(a => a.Contains("delete") && a.Contains("wg-relay")), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Theory]

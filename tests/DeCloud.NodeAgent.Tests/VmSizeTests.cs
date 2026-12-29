@@ -1,6 +1,5 @@
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
-using DeCloud.NodeAgent.Core.Interfaces.UserNetwork;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
@@ -63,7 +62,7 @@ public sealed class VmSizeTests : IAsyncLifetime
                 ImageCachePath = Path.Combine(_storage, "images"),
                 ReconcileOnStartup = false,
             }),
-            _repository, Mock.Of<IUserWireGuardManager>(),
+            _repository, 
             Mock.Of<INodeStateService>(n => n.PerformanceEvaluation == new NodePerformanceEvaluation { TotalComputePoints = 40 }),
             Mock.Of<IObligationStateService>(),
             new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
