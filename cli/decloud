@@ -1639,7 +1639,93 @@ cmd_install() {
     fi
 }
 
+# What 'decloud update' would install now: the releases published since the
+# installed one, with their GitHub release notes. Changes nothing, needs no root.
+update_check() {
+    local api="https://api.github.com/repos/bekirmfr/DeCloud.NodeAgent/releases"
+
+    # The active release is the target of the publish symlink (see install.sh).
+    local installed
+    installed=$(basename "$(readlink "$PUBLISH_DIR" 2>/dev/null)")
+    installed="${installed#publish.}"
+    if [[ -z "$installed" ]]; then
+        log_error "No installed release found at $PUBLISH_DIR"
+        exit $EXIT_ERROR
+    fi
+
+    # 'latest' is the release that 'decloud update' installs.
+    local latest releases
+    if ! latest=$(curl -fsSL --max-time 30 "$api/latest" 2>/dev/null) \
+        || ! latest=$(jq -er '.tag_name' <<< "$latest" 2>/dev/null); then
+        log_error "Could not ask GitHub for the latest release. Try again later."
+        exit $EXIT_API_ERROR
+    fi
+
+    echo ""
+    echo "  Installed:  $installed"
+    echo "  Latest:     $latest"
+    echo ""
+
+    if [[ "$installed" == "$latest" ]]; then
+        log_success "This node is up to date"
+        return
+    fi
+
+    if ! releases=$(curl -fsSL --max-time 30 "$api?per_page=100" 2>/dev/null) \
+        || ! jq -e 'type == "array"' <<< "$releases" > /dev/null 2>&1; then
+        log_warn "An update is available, but GitHub did not send the release notes"
+        echo "  Read them at: https://github.com/bekirmfr/DeCloud.NodeAgent/releases"
+        echo "  Install it with: sudo $SCRIPT_NAME update"
+        return
+    fi
+
+    # Newest first. Control characters are dropped: the notes go to a terminal.
+    local notes
+    notes=$(jq -r --arg installed "$installed" --arg latest "$latest" '
+        (map(select(.tag_name == $installed)) | first | .published_at) as $from
+        | (map(select(.tag_name == $latest)) | first | .published_at) as $to
+        | if $from != null and $to != null and $from > $to then "OLDER"
+          else
+            map(select((.prerelease or .draft | not) and $to != null
+                       and .published_at <= $to
+                       and (if $from then .published_at > $from else .tag_name == $latest end)))
+            | sort_by(.published_at) | reverse | .[]
+            | "  \(.name // .tag_name)  (\(.published_at[:10]))",
+              ((.body // "") | split("\n")[]
+               | sub("\\s+$"; "")
+               | select(test("^$|^#|^\\*\\*Full Changelog|made their first contribution") | not)
+               | sub(" by @\\S+ in https://\\S+/pull/(?<n>[0-9]+)$"; " (#\(.n))")
+               | sub("^[*-] "; "- ")
+               | "    " + .),
+              ""
+          end
+        | gsub("[\\x00-\\x1f\\x7f-\\x9f]"; "")
+    ' <<< "$releases")
+
+    if [[ "$notes" == "OLDER" ]]; then
+        log_warn "This node runs a newer release than the latest one on GitHub"
+        echo "  'sudo $SCRIPT_NAME update' would go back to $latest."
+        return
+    fi
+
+    log_info "An update is available. It would bring:"
+    echo ""
+    printf '%s\n\n' "$notes"
+    echo "  Installing it restarts the node agent. Running VMs keep running."
+    echo "  Install it with: sudo $SCRIPT_NAME update"
+}
+
 cmd_update() {
+    case "${1:-}" in
+        "")      ;;
+        --check) update_check; return ;;
+        *)
+            log_error "Unknown option: $1"
+            echo "Usage: $SCRIPT_NAME update [--check]"
+            exit $EXIT_USAGE
+            ;;
+    esac
+
     check_root
  
     echo ""
@@ -3419,6 +3505,7 @@ ${BOLD}SETUP COMMANDS:${NC}
       --name <name>           Node display name
     pull                    git pull with auto branch detection
     update                  Full reinstall with saved parameters  (~10 min)
+      --check                 Only show whether there is a newer release and what it brings
     uninstall [options]     Uninstall node agent and optionally remove VMs   
       --force                 Skip confirmation prompts
       --keep-vms              Do not destroy running VMs (useful for migration)

@@ -1371,8 +1371,13 @@ missing required flags abort with copy-pasteable usage examples.
 ## 13. Update
 
 ```bash
+decloud update --check    # is there a newer release, and what does it bring?
 sudo decloud update
 ```
+
+`--check` changes nothing. It compares the active release with GitHub's
+latest one, the release `decloud update` installs, and prints the release
+notes of every release in between.
 
 ### What runs, in order
 
@@ -1633,6 +1638,7 @@ What this chain does **not** prove:
 | Read recent logs | `sudo journalctl -u decloud-node-agent -n 100 --no-pager` |
 | Tail logs live | `sudo journalctl -u decloud-node-agent -f` |
 | Restart service | `sudo systemctl restart decloud-node-agent` |
+| See whether there is an update | `decloud update --check` |
 | Update to latest stable | `sudo decloud update` |
 | Install a specific version | `curl -fsSL https://github.com/bekirmfr/DeCloud.NodeAgent/releases/download/vX.Y.Z/install.sh \| sudo bash -s -- --orchestrator <URL> --wallet <addr>` |
 | Pause scheduling | `sudo decloud logout` |
