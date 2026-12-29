@@ -172,7 +172,7 @@ public sealed partial class VmLineSetup(IQmpClient guest) : IVmLineSetup
         fi
         rm -f /etc/decloud/connections.env
         command -v systemctl >/dev/null && systemctl disable -q wg-quick@decloud
-        rm -f /etc/wireguard/decloud.*
+        rm -f /etc/wireguard/decloud.* /etc/local.d/decloud.start
         for hosts in /etc/hosts /etc/cloud/templates/hosts.*.tmpl; do
           [ -e "$hosts" ] && left=$(grep -v '# decloud$' "$hosts") && printf '%s\n' "$left" >"$hosts"
         done
@@ -209,8 +209,9 @@ public sealed partial class VmLineSetup(IQmpClient guest) : IVmLineSetup
         fi
         if command -v systemctl >/dev/null; then systemctl enable -q wg-quick@decloud
         elif command -v rc-update >/dev/null; then
-          [ -e /etc/init.d/wg-quick.decloud ] || ln -s wg-quick /etc/init.d/wg-quick.decloud
-          rc-update -q add wg-quick.decloud default
+          # Alpine: not every version brings a service for wg-quick.
+          echo 'wg-quick up decloud' >/etc/local.d/decloud.start; chmod 755 /etc/local.d/decloud.start
+          rc-update -q add local default
         fi
         # cloud-init may write /etc/hosts anew at every start, from its template.
         for hosts in /etc/hosts /etc/cloud/templates/hosts.*.tmpl; do
