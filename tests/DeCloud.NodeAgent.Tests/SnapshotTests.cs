@@ -28,6 +28,7 @@ namespace DeCloud.NodeAgent.Tests;
 /// Taking a snapshot of a VM's disk and going back to it. The disks and qemu-img are real;
 /// libvirt is played by <see cref="Run"/>, the block store by <see cref="Store"/>.
 /// </summary>
+[Collection("Port 5090")]
 public sealed class SnapshotTests : IAsyncLifetime
 {
     private const string VmId = "aac16611-0000-0000-0000-000000000000";
