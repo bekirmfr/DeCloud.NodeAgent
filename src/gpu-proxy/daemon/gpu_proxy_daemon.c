@@ -699,6 +699,19 @@ static void cleanup_connection(ConnectionCtx *ctx)
  * Command handlers — HELLO (with TCP auth validation)
  * ================================================================ */
 
+/* On some Linux machines the card can use any memory of the program that drives it
+ * (Heterogeneous Memory Management). A customer's step could then reach this program's
+ * own memory. Refuse to share such a card. */
+static int card_stays_out_of_our_memory(void)
+{
+    int reaches = 1;
+    cudaError_t err = cudaDeviceGetAttribute(&reaches, cudaDevAttrPageableMemoryAccess, 0);
+    if (err == cudaSuccess && !reaches) return 1;
+    LOG_ERR("This card can't be shared: it can use this program's own memory (err=%d). "
+            "Load the nvidia-uvm module with uvm_disable_hmm=1 to change that.", err);
+    return 0;
+}
+
 static int handle_hello(ConnectionCtx *ctx, const void *payload, uint32_t len)
 {
     GpuHelloRequest req;
@@ -803,6 +816,11 @@ static int handle_hello(ConnectionCtx *ctx, const void *payload, uint32_t len)
             send_response(ctx->fd, GPU_CMD_HELLO, -1, NULL, 0);
             return -1;
         }
+    }
+
+    if (!card_stays_out_of_our_memory()) {
+        send_response(ctx->fd, GPU_CMD_HELLO, cudaErrorNotSupported, NULL, 0);
+        return -1;
     }
 
     ctx->logged_in = 1;
@@ -2953,6 +2971,10 @@ static int probe_gpu_available(void)
         if (cuInit(0) != CUDA_SUCCESS) _exit(0);
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess) _exit(0);
+        /* Say at the start what would make every customer's work fail later. */
+        if (n > 0) card_stays_out_of_our_memory();
+        if (n > 0 && !resolve_cuFuncGetParamInfo())
+            LOG_ERR("This card can't be shared: the NVIDIA driver is too old (CUDA 12 or newer is needed).");
         _exit(n > 255 ? 255 : n);   /* exit code carries device count */
     }
     int status = 0;

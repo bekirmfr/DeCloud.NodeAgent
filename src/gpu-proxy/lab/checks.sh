@@ -86,7 +86,7 @@ customers() { # way, server options... Two customers with 1000 MB each, of which
   sleep 1
   kill -HUP "$SERVER"
   echo; echo "== $way"
-  timeout 240 "${GUEST[@]}" "$W/customers" "$a" "$b" "$usable" 2>"$W/err" | tee "$W/$way.txt"
+  timeout 360 "${GUEST[@]}" "$W/customers" "$a" "$b" "$usable" 2>"$W/err" | tee "$W/$way.txt"
   local rc=${PIPESTATUS[0]}
   [ "$rc" -gt 1 ] && { echo "FAIL it did not finish ($rc)"; tail -5 "$W/err" | cut -c1-200; }
   grep 'DENIED\|TIMEOUT\|rejected\|ledger' "$W/server.log" | sort | uniq -c | sort -rn | head -8 | cut -c1-200 | sed 's/^/     host:  /'

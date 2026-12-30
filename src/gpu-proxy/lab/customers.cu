@@ -309,7 +309,8 @@ int main(int argc, char **argv) {
         check("a step over the time limit is stopped", t.err != 0, "it ran to the end, ms", t);
         check("the other customer keeps its memory and goes on", untouched(b, k.out, n) && !b.order("steal", k.out, n).err, "it was hit too", t);
         usleep(3000000);
-        for (const char *how : {"stall", "flood", "flood", "flood", "junk", "junk", "junk"}) {
+        // The last two succeed by luck now and then, so try them more often.
+        for (const char *how : {"stall", "flood", "flood", "flood", "flood", "junk", "junk", "junk", "junk", "junk", "junk", "junk", "junk"}) {
             Answer q;
             {
                 Customer c(A);
