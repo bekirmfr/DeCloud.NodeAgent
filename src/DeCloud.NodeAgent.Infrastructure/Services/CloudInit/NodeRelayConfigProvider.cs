@@ -58,14 +58,6 @@ public static class WgMeshMtu
 
 public sealed class NodeRelayConfigProvider : INodeRelayConfigProvider
 {
-    // Relay /24 mesh addressing — single source of truth in
-    // DeCloud.Shared.Models.RelaySubnetLayout. Compile-time aliases: the numbers
-    // are defined once there, so this file can never drift from the controller's copy.
-    private const int DhtCgnatOffset = DeCloud.Shared.Models.RelaySubnetLayout.DhtCgnatOffset;
-    private const int BlockStoreCgnatOffset = DeCloud.Shared.Models.RelaySubnetLayout.BlockStoreCgnatOffset;
-    private const int DhtRelayNodeOctet = DeCloud.Shared.Models.RelaySubnetLayout.DhtRelayNodeOctet;
-    private const int BlockStoreRelayNodeOctet = DeCloud.Shared.Models.RelaySubnetLayout.BlockStoreRelayNodeOctet;
-
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly IPortForwardingManager _portForwardingManager;
     private readonly IObligationStateService _obligationState;
@@ -100,7 +92,7 @@ public sealed class NodeRelayConfigProvider : INodeRelayConfigProvider
                 !string.IsNullOrEmpty(relayPubKey) &&
                 !string.IsNullOrEmpty(hostTunnelIp))
             {
-                var vmTunnelIp = ComputeVmTunnelIp(hostTunnelIp, role);
+                var vmTunnelIp = RelaySubnetLayout.SystemVmIp(hostTunnelIp, role);
                 if (vmTunnelIp != null)
                 {
                     var relayHostIp = relayEndpoint.Split(':')[0];
@@ -112,6 +104,10 @@ public sealed class NodeRelayConfigProvider : INodeRelayConfigProvider
                          Mtu: WgMeshMtu.Cgnat,
                          AuthToken: cgnatInfo.RelayApiToken);
                 }
+
+                _logger.LogError(
+                    "NodeRelayConfigProvider [{Role}]: {TunnelIp} is no address of a node, so this VM gets none",
+                    role, hostTunnelIp);
             }
         }
 
@@ -140,8 +136,8 @@ public sealed class NodeRelayConfigProvider : INodeRelayConfigProvider
                 }
 
                 var vmOctet = role == "dht"
-                    ? DhtRelayNodeOctet
-                    : BlockStoreRelayNodeOctet;
+                    ? RelaySubnetLayout.DhtRelayNodeOctet
+                    : RelaySubnetLayout.BlockStoreRelayNodeOctet;
                 var vmTunnelIp = $"{relayTunnelIp[..relayTunnelIp.LastIndexOf('.')]}.{vmOctet}";
 
                 return new NodeRelayConfig(
@@ -186,16 +182,5 @@ public sealed class NodeRelayConfigProvider : INodeRelayConfigProvider
         // local relay obligation instead).
         var cgnatInfo = _orchestratorClient.GetLastHeartbeat()?.Heartbeat?.CgnatInfo;
         return Task.FromResult(cgnatInfo?.RelayApiToken);
-    }
-
-    private static string? ComputeVmTunnelIp(string hostTunnelIp, string role)
-    {
-        var parts = hostTunnelIp.Split('.');
-        if (parts.Length != 4 || !int.TryParse(parts[3], out var hostOctet))
-            return null;
-        var offset = role == "dht" ? DhtCgnatOffset : BlockStoreCgnatOffset;
-        var vmOctet = offset + hostOctet;
-        if (vmOctet > 253) return null;
-        return $"{parts[0]}.{parts[1]}.{parts[2]}.{vmOctet}";
     }
 }
