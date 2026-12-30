@@ -156,6 +156,9 @@ public class VmSpec
     /// self-contained.
     /// </summary>
     public Dictionary<long, string>? DiskChunkMap { get; set; }
+
+    /// <summary>What a new VM's disk is built from. DiskChunkMap is then read from the block store.</summary>
+    public SnapshotSource? Snapshot { get; set; }
 }
 
 public class VmNetworkConfig

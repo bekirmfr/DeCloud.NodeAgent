@@ -12,6 +12,7 @@ using DeCloud.NodeAgent.Infrastructure.Services.Lines;
 using DeCloud.NodeAgent.Infrastructure.Services.Auth;
 using DeCloud.NodeAgent.Infrastructure.Services.CloudInit;
 using DeCloud.NodeAgent.Infrastructure.Services.Exports;
+using DeCloud.NodeAgent.Infrastructure.Services.Snapshots;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.NodeAgent.Infrastructure.Services.State;
 using DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
@@ -371,6 +372,11 @@ builder.Services.AddHostedService<LazysyncDaemon>();
 builder.Services.AddSingleton<IVmImageMaker, VmImageMaker>();
 builder.Services.AddSingleton<VmExporter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<VmExporter>());
+
+// Snapshots of VMs that their owners keep in the block stores
+builder.Services.AddSingleton<ISnapshotMaker, SnapshotMaker>();
+builder.Services.AddSingleton<VmSnapshots>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<VmSnapshots>());
 
 // =====================================================
 // Security services for port validation and auditing

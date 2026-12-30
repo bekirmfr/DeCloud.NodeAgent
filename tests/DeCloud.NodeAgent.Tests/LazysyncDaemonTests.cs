@@ -67,10 +67,9 @@ public class LazysyncDaemonTests
             var path = Path.Combine(folder, "disk.qcow2");
             FrozenDiskTests.Run("qemu-img", "create", "-f", "qcow2", path, "1M");
             using var disk = await FrozenDisk.OpenAsync(path, Path.Combine(folder, "disk.sock"), default);
-            var daemon = Daemon(Mock.Of<IOrchestratorClient>(), new HttpClient(new FullStore()));
 
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => daemon.PushBlocksAsync(
-                "vm", disk, new() { (0, "bafkreiaaaaaaaaaaaaaaaa") }, null, "http://store", manifestVersion: 2, default));
+            var error = await Assert.ThrowsAsync<BlockRefusedException>(() => LazysyncDaemon.PushBlocksAsync(
+                new HttpClient(new FullStore()), "vm", disk, new() { (0, "bafkreiaaaaaaaaaaaaaaaa") }, null, "http://store", 2, default));
 
             Assert.Contains("507", error.Message);
         }
