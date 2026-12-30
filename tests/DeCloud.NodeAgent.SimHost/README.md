@@ -66,7 +66,7 @@ docker build -f tests/DeCloud.NodeAgent.SimHost/Dockerfile \
 
 The local stack in `DeCloud.Orchestrator/dev` builds and starts it for you.
 On start the node writes its declaration, registers, and waits. Call
-`POST http://<node>:5100/api/orchestrator/evaluate` (what `decloud evaluate`
+`POST /api/orchestrator/evaluate` through the node's socket (what `decloud evaluate`
 does) to receive obligations; the DHT system VM then comes up and the node
 logs in as scheduling-ready.
 

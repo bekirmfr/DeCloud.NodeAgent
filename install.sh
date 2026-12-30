@@ -2323,7 +2323,10 @@ download_node_agent() {
     if [ "$UPDATE_MODE" = true ] && command -v curl &>/dev/null; then
         if systemctl is-active --quiet decloud-node-agent 2>/dev/null; then
             local vms_json
-            vms_json=$(curl -sf --max-time 5 "http://127.0.0.1:${AGENT_PORT}/api/vms" 2>/dev/null || echo "")
+            # Through the node program's socket; a release from before it existed
+            # still answers on the port.
+            vms_json=$(curl -sf --max-time 5 --unix-socket /run/decloud/agent.sock "http://localhost/api/vms" 2>/dev/null \
+                || curl -sf --max-time 5 "http://127.0.0.1:${AGENT_PORT}/api/vms" 2>/dev/null || echo "")
             if [ -n "$vms_json" ] && command -v jq &>/dev/null; then
                 local bs_id dht_id
                 bs_id=$(echo "$vms_json" \

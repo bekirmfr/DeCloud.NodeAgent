@@ -73,6 +73,7 @@ public class SystemVmController : ControllerBase
 
     // ── GET / HEAD / POST / PUT / DELETE / OPTIONS / PATCH ──────────────
 
+    [AllowCallers(AgentCaller.Local | AgentCaller.Dashboard)]
     [HttpGet("{role}/proxy/{**path}")]
     [HttpHead("{role}/proxy/{**path}")]
     [HttpPost("{role}/proxy/{**path}")]

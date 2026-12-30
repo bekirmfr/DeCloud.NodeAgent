@@ -33,8 +33,16 @@ builder.Configuration.AddJsonFile(
 // (Kestrel config) stays plain HTTP for this machine and the VMs on its bridge.
 var agentTls = DeCloud.NodeAgent.Security.AgentTls.LoadOrCreate(builder.Configuration);
 builder.Services.AddSingleton(agentTls);
+// This machine's own tools (the decloud CLI) come through a socket only root can
+// open; 127.0.0.1 is trusted for nothing. See Security/AgentCallers.cs.
+DeCloud.NodeAgent.Security.LocalDoor.Prepare();
 builder.WebHost.ConfigureKestrel(kestrel =>
-    kestrel.ListenAnyIP(agentTls.Port, listen => listen.UseHttps(agentTls.Certificate)));
+{
+    kestrel.ListenAnyIP(agentTls.Port, listen => listen.UseHttps(agentTls.Certificate));
+    DeCloud.NodeAgent.Security.LocalDoor.Listen(kestrel);
+});
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<DeCloud.NodeAgent.Security.DashboardSignIn>();
 
 // Configuration
 builder.Services.Configure<LibvirtVmManagerOptions>(
@@ -501,7 +509,8 @@ app.UseWebSockets(new WebSocketOptions
 {
     KeepAliveInterval = TimeSpan.FromSeconds(120)
 });
-// Who may call what: this machine, VMs on the bridge, or the orchestrator.
+// Who may call what: this machine's tools, VMs on the bridge, the orchestrator,
+// or the owner's browser on the web dashboard.
 // Runs after routing (so it knows the endpoint) and before static files, which
 // therefore serve this machine only. See Security/AgentCallers.cs.
 app.UseMiddleware<DeCloud.NodeAgent.Security.AgentCallerMiddleware>();
