@@ -43,6 +43,7 @@ typedef int nvmlReturn_t;
 #define NVML_SUCCESS 0
 #define NVML_ERROR_INVALID_ARGUMENT 2
 #define NVML_ERROR_NOT_FOUND 6
+#define NVML_ERROR_INSUFFICIENT_SIZE 7
 #define NVML_ERROR_UNINITIALIZED 1
 
 /* Device handle -- we use (void *)(uintptr_t)(index + 1) as a non-NULL opaque */
@@ -246,18 +247,30 @@ const char *nvmlErrorString(nvmlReturn_t result)
     }
 }
 
-nvmlReturn_t nvmlSystemGetDriverVersion(char *version, unsigned int length)
+/* The host's real releases. A made-up one makes programs refuse the card, or try what it can't do. */
+static nvmlReturn_t copy_release(char *version, unsigned int length, int library)
 {
     if (!version || length == 0) return NVML_ERROR_INVALID_ARGUMENT;
-    snprintf(version, length, "535.129.03");
+    version[0] = '\0';
+    GpuDriverReleaseResponse resp;
+    if (transport_rpc_call(GPU_CMD_GET_DRIVER_RELEASE, NULL, 0, &resp, sizeof(resp), NULL) != 0)
+        return NVML_ERROR_NOT_FOUND;
+    const char *text = library ? resp.nvml : resp.driver;
+    size_t n = strnlen(text, sizeof(resp.driver));
+    if (n >= length) return NVML_ERROR_INSUFFICIENT_SIZE;
+    memcpy(version, text, n);
+    version[n] = '\0';
     return NVML_SUCCESS;
+}
+
+nvmlReturn_t nvmlSystemGetDriverVersion(char *version, unsigned int length)
+{
+    return copy_release(version, length, 0);
 }
 
 nvmlReturn_t nvmlSystemGetNVMLVersion(char *version, unsigned int length)
 {
-    if (!version || length == 0) return NVML_ERROR_INVALID_ARGUMENT;
-    snprintf(version, length, "12.535.129.03");
-    return NVML_SUCCESS;
+    return copy_release(version, length, 1);
 }
 
 /* ================================================================
