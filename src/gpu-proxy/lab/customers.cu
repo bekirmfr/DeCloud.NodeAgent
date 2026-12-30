@@ -75,16 +75,26 @@ static int customer() {
             if (!err) err = cudaDeviceSynchronize();
             out = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
         }
-        else if (w == "stall") {  // the same step, then half a message; answers with what the host says
+        else if (w == "stall" || w == "flood") {
+            // The same step, then a message that doesn't end: half a header, or a long content in
+            // tiny pieces without a pause. Answers with what the host says and after how many ms.
+            auto t = std::chrono::steady_clock::now();
             busy<<<1, 256>>>((u32 *)ptr, n);
             for (int fd = 3; fd < 256; fd++) {
                 sockaddr_in to{}; socklen_t len = sizeof to;
                 if (getpeername(fd, (sockaddr *)&to, &len) || to.sin_port != htons(atoi(getenv("DECLOUD_GPU_PROXY_PORT")))) continue;
                 GpuProxyHeader h{};
-                h.magic = GPU_PROXY_MAGIC;
-                timeval wait{10, 0};
-                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-                if (write(fd, &h, 4) == 4 && recv(fd, &h, sizeof h, MSG_WAITALL) == sizeof h) err = h.status;
+                h.magic = GPU_PROXY_MAGIC; h.version = GPU_PROXY_VERSION; h.cmd = GPU_CMD_MEMCPY; h.payload_len = 1u << 30;
+                bool flood = w == "flood";
+                signal(SIGPIPE, SIG_IGN);
+                int size = flood ? sizeof h : 4;
+                bool sent = write(fd, &h, size) == size;
+                pollfd f{fd, POLLIN, 0};
+                auto ms = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count(); };
+                while (sent && ms() < 10000 && poll(&f, 1, flood ? 0 : 100) == 0)
+                    if (flood) sent = write(fd, "8 bytes", 8) == 8;
+                out = ms();
+                if (recv(fd, &h, sizeof h, MSG_DONTWAIT) == sizeof h) err = h.status;
                 printf("= %d %llu\n", err, out);
                 fflush(stdout);
                 _exit(0);
@@ -270,13 +280,18 @@ int main(int argc, char **argv) {
         check("a step over the time limit is stopped", t.err != 0, "it ran to the end, ms", t);
         check("the other customer keeps its memory and goes on", untouched(b, k.out, n) && !b.order("steal", k.out, n).err, "it was hit too", t);
         usleep(3000000);
-        {
-            Customer c(A);
-            Answer q = c.order("alloc", 0, n);
-            if (!q.err) q = c.order("stall", q.out, rounds);
-            check("half a message doesn't hide a step from the time limit", q.err == cudaErrorLaunchTimeout, "not stopped", q);
+        for (const char *how : {"stall", "flood", "flood", "flood"}) {
+            Answer q;
+            {
+                Customer c(A);
+                q = c.order("alloc", 0, n);
+                if (!q.err) q = c.order(how, q.out, rounds);
+            }
+            check(*how == 's' ? "half a message doesn't hide a step from the time limit"
+                              : "a message in tiny pieces doesn't hide a step from the time limit",
+                  q.err == cudaErrorLaunchTimeout && q.out < 1500, "not stopped in time", q);
+            usleep(3000000);
         }
-        usleep(3000000);
         Customer again(A);
         Answer r = again.order("alloc", 0, limit * 9 / 10);
         check("a stopped customer can start again with all its memory", !r.err, "refused", r);

@@ -2080,18 +2080,22 @@ static CUresult steps_add(ConnectionCtx *ctx, CUstream stream, uint64_t started)
     return CUDA_SUCCESS;
 }
 
-/* Read from the guest and keep an eye on the steps meanwhile. A guest that sends half a
- * message and stops must not escape the time limit. */
+/* Read from the guest and look at the steps every millisecond, whether or not bytes
+ * arrive. A guest must not escape the time limit by sending half a message, nor by
+ * sending a long one in tiny pieces. */
 static int read_watched(ConnectionCtx *ctx, void *buf, size_t len)
 {
     size_t done = 0;
+    uint64_t looked = now_us();
     while (done < len) {
         if (ctx->steps_queued) {
             struct pollfd p = { .fd = ctx->fd, .events = POLLIN };
-            if (poll(&p, 1, 1) <= 0) {
+            int ready = poll(&p, 1, 1);
+            if (now_us() - looked >= 1000) {
                 steps_progress(ctx);
-                continue;
+                looked = now_us();
             }
+            if (ready <= 0) continue;
         }
         ssize_t n = read(ctx->fd, (char *)buf + done, len - done);
         if (n < 0 && errno == EINTR) continue;
