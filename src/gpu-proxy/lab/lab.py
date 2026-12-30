@@ -10,7 +10,7 @@ Needs what checks.sh needs, Docker with the NVIDIA runtime, and the guest librar
 has installed for its VMs. Everything it starts is removed at the end; the downloaded
 models stay in the Docker volume gpu-lab-models.
 """
-import argparse, json, os, pathlib, re, resource, secrets, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.request
+import argparse, json, os, pathlib, re, resource, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 NAME = "gpu-lab"
@@ -144,6 +144,33 @@ def card(what):
     return subprocess.check_output([smi, f"--query-gpu={what}", "--format=csv,noheader,nounits"], text=True).split("\n")[0].strip()
 
 
+class Watch:
+    """The card's power limit and load while a model writes. A laptop can cut the limit to a
+    fraction at any moment, and a speed measured then says nothing about sharing."""
+    def __enter__(self):
+        self.seen, self.done = [], threading.Event()
+        self.thread = threading.Thread(target=self.look)
+        self.thread.start()
+        return self
+
+    def look(self):
+        while not self.done.wait(2):
+            try:
+                self.seen.append([float(x) for x in card(
+                    "enforced.power.limit,utilization.gpu,clocks.gr,temperature.gpu").split(",")])
+            except (ValueError, subprocess.SubprocessError):
+                pass  # the driver has no number at times, for example while the card wakes up
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join()
+
+    def summary(self):
+        limits, load, clock, heat = zip(*self.seen) if self.seen else ([0], [0], [0], [0])
+        mean = lambda v: sum(v) / len(v)
+        return {"least_watts": min(limits), "busy": mean(load), "clock": mean(clock), "heat": max(heat)}
+
+
 def compare(direct, shared):
     if shared["on_card"] < 1:
         return False, f"only {shared['on_card']:.0%} of the model was on the card, so this proves nothing"
@@ -173,8 +200,6 @@ def main():
     if free < a.need_mib:
         sys.exit(f"Only {free} MiB is free on the card, {a.need_mib} needed. Somebody else is using it.")
 
-    # Directly before and after: if those two differ in speed, the card slowed down meanwhile
-    # (heat, or a laptop saving power) and the speed of the run between them means nothing.
     ways = [("direct", None), ("shared", ["-t", "30", "-i", "auto"]), ("direct again", None)]
     if a.old:
         ways.append(("shared, old settings", ["-t", "0", "-i", "threaded"]))
@@ -193,13 +218,20 @@ def main():
                 if way == "direct":
                     print(f"Downloading {m} if needed", flush=True)
                     api("/api/pull", {"model": m, "stream": False}, timeout=7200)
-                r = results[m][way] = write_text(m, a.tokens)
-                print(f"{m:20} {way:22} {r['tokens']} tokens, {r['speed']:.1f} a second, "
-                      f"card at {card('temperature.gpu')} degrees and up to {card('enforced.power.limit')} watts", flush=True)
+                with Watch() as watch:
+                    r = write_text(m, a.tokens)
+                r.update(watch.summary())
+                results[m][way] = r
+                print(f"{m:20} {way:22} {r['tokens']} tokens, {r['speed']:.1f} a second; card {r['busy']:.0f}% busy at "
+                      f"{r['clock']:.0f} MHz, up to {r['heat']:.0f} degrees, limit never under {r['least_watts']:.0f} watts", flush=True)
                 pathlib.Path(a.out).write_text(json.dumps(results, indent=1))
                 api("/api/generate", {"model": m, "keep_alive": 0})
-            if flags and "ERROR" in (work / "server.log").read_text():
-                print("      host: " + "\n      host: ".join([l for l in (work / "server.log").read_text().splitlines() if "ERROR" in l][:5]))
+            docker("rm", "-f", f"{NAME}-app", check=False)
+            if flags:  # the program's totals for each connection: steps, and the time it waited for them
+                time.sleep(2)
+                lines = (work / "server.log").read_text().splitlines()
+                for l in [l for l in lines if "ERROR" in l][:5] + [l for l in lines if "final stats" in l and "kernels=0 " not in l]:
+                    print("      host: " + l)
             cleanup()
 
     ok = True
@@ -213,9 +245,10 @@ def main():
         for way in r:
             if way.startswith("shared"):
                 good, why = compare(r["direct"], r[way])
-                a1, a2 = r["direct"]["speed"], r["direct again"]["speed"]
-                speed = (f"speed {r[way]['speed'] / ((a1 + a2) / 2):.0%} of direct" if min(a1, a2) > 0.85 * max(a1, a2)
-                         else f"speed unknown, because the card itself changed from {a1:.1f} to {a2:.1f} a second")
+                d = r["direct"]
+                same = min(d["least_watts"], r[way]["least_watts"]) > 0.85 * max(d["least_watts"], r[way]["least_watts"])
+                speed = (f"speed {r[way]['speed'] / d['speed']:.0%} of direct" if same else
+                         f"speed unknown, because the card's limit went from {d['least_watts']:.0f} to {r[way]['least_watts']:.0f} watts")
                 print(f"  {'PASS' if good else 'FAIL'}  {m}, {way}: {why}; {speed}")
                 ok &= good or way != "shared"
     sys.exit(0 if ok else 1)
