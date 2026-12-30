@@ -139,6 +139,11 @@ def garbled(text):
     return len(re.findall(r"\bG\b|\u0120|[a-z]G|GG", text))
 
 
+def card(what):
+    smi = "/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else "nvidia-smi"
+    return subprocess.check_output([smi, f"--query-gpu={what}", "--format=csv,noheader,nounits"], text=True).split("\n")[0].strip()
+
+
 def compare(direct, shared):
     if shared["on_card"] < 1:
         return False, f"only {shared['on_card']:.0%} of the model was on the card, so this proves nothing"
@@ -164,12 +169,13 @@ def main():
     docker("rm", "-f", f"{NAME}-app", check=False)
     if not os.path.isfile(f"{a.shims}/libcublas_stub.so"):
         sys.exit(f"No guest libraries in {a.shims}. A node with a graphics card has them there; see --shims.")
-    smi = "/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else "nvidia-smi"
-    free = int(subprocess.check_output([smi, "--query-gpu=memory.free", "--format=csv,noheader,nounits"], text=True).split()[0])
+    free = int(card("memory.free"))
     if free < a.need_mib:
         sys.exit(f"Only {free} MiB is free on the card, {a.need_mib} needed. Somebody else is using it.")
 
-    ways = [("direct", None), ("direct again", None), ("shared", ["-t", "30", "-i", "auto"])]
+    # Directly before and after: if those two differ in speed, the card slowed down meanwhile
+    # (heat, or a laptop saving power) and the speed of the run between them means nothing.
+    ways = [("direct", None), ("shared", ["-t", "30", "-i", "auto"]), ("direct again", None)]
     if a.old:
         ways.append(("shared, old settings", ["-t", "0", "-i", "threaded"]))
     results = {m: {} for m in a.models}
@@ -188,7 +194,8 @@ def main():
                     print(f"Downloading {m} if needed", flush=True)
                     api("/api/pull", {"model": m, "stream": False}, timeout=7200)
                 r = results[m][way] = write_text(m, a.tokens)
-                print(f"{m:20} {way:22} {r['tokens']} tokens, {r['speed']:.1f} a second", flush=True)
+                print(f"{m:20} {way:22} {r['tokens']} tokens, {r['speed']:.1f} a second, "
+                      f"card at {card('temperature.gpu')} degrees and up to {card('enforced.power.limit')} watts", flush=True)
                 pathlib.Path(a.out).write_text(json.dumps(results, indent=1))
                 api("/api/generate", {"model": m, "keep_alive": 0})
             if flags and "ERROR" in (work / "server.log").read_text():
@@ -206,8 +213,10 @@ def main():
         for way in r:
             if way.startswith("shared"):
                 good, why = compare(r["direct"], r[way])
-                share = r[way]["speed"] / r["direct"]["speed"]
-                print(f"  {'PASS' if good else 'FAIL'}  {m}, {way}: {why}; speed {share:.0%} of direct")
+                a1, a2 = r["direct"]["speed"], r["direct again"]["speed"]
+                speed = (f"speed {r[way]['speed'] / ((a1 + a2) / 2):.0%} of direct" if min(a1, a2) > 0.85 * max(a1, a2)
+                         else f"speed unknown, because the card itself changed from {a1:.1f} to {a2:.1f} a second")
+                print(f"  {'PASS' if good else 'FAIL'}  {m}, {way}: {why}; {speed}")
                 ok &= good or way != "shared"
     sys.exit(0 if ok else 1)
 
