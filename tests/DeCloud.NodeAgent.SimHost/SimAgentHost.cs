@@ -1,3 +1,4 @@
+using DeCloud.NodeAgent.Infrastructure.Services.Snapshots;
 using DeCloud.NodeAgent.Services;
 using System.Diagnostics;
 using DeCloud.NodeAgent.Core.Interfaces;
@@ -93,7 +94,8 @@ public static class SimAgentHost
         services.AddTransient<SimulatedLine>();
         services.AddHttpClient<NetworkSpeedTest>().AddHttpMessageHandler<SimulatedLine>();
         services.AddHostedService(sp => (SimulatedVmManager)sp.GetRequiredService<IVmManager>());
-        services.AddHostedService<SimulatedReplication>();
+        Replace<ISnapshotMaker, SimulatedReplication>(services);
+        services.AddHostedService(sp => (SimulatedReplication)sp.GetRequiredService<ISnapshotMaker>());
     }
 
     private static void Replace<TService, TImpl>(IServiceCollection services)

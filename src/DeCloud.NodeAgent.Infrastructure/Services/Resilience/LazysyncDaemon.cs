@@ -178,7 +178,7 @@ public class LazysyncDaemon : BackgroundService
         // skip before anything is frozen or snapshotted for a push that cannot
         // happen. This also makes SyncVmAsync's non-nullable blockstoreAddr
         // parameter honest again.
-        var blockstoreAddr = await FindBlockstoreApiAsync(ct);
+        var blockstoreAddr = FindBlockstoreApi();
         if (blockstoreAddr == null)
         {
             _logger.LogDebug("LazysyncDaemon: no local BlockStore VM — skipping cycle");
@@ -456,7 +456,7 @@ public class LazysyncDaemon : BackgroundService
             // All changed blocks are pushed in a single cycle — no cap applied.
             // The receiver's worker pool handles the burst safely. See class-level
             // comment on SeedingMaxBlocksPerCycle for full rationale.
-            await PushBlocksAsync(vm.VmId, disk, changedChunks, cipher, blockstoreAddr, state.Version + 1, ct);
+            await PushBlocksAsync(_blockstoreClient, vm.VmId, disk, changedChunks, cipher, blockstoreAddr, state.Version + 1, ct);
         }
 
         // Step 6: Update state
@@ -711,16 +711,22 @@ public class LazysyncDaemon : BackgroundService
     // Block push to local BlockStore VM
     // ═══════════════════════════════════════════════════════════════════════
 
-    internal async Task PushBlocksAsync(
-        string vmId, 
+    /// <param name="owner">The VM, or the snapshot, that the blocks belong to.</param>
+    /// <param name="manifestVersion">0 for a snapshot.</param>
+    /// <param name="pushed">Told how many blocks the store has taken.</param>
+    internal static async Task PushBlocksAsync(
+        HttpClient blockstore,
+        string owner,
         FrozenDisk disk,
         List<(long Offset, string Cid)> changedChunks,
         CopyCipher? cipher,
         string blockstoreAddr, 
-        int manifestVersion, 
-        CancellationToken ct)
+        int manifestVersion,
+        CancellationToken ct,
+        Action<int>? pushed = null)
     {
         var buf = new byte[BlockSizeBytes];
+        var count = 0;
 
         foreach (var (offset, cid) in changedChunks)
         {
@@ -731,17 +737,18 @@ public class LazysyncDaemon : BackgroundService
             content.Headers.ContentType =
                 new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
 
-            var url = $"{blockstoreAddr}/blocks?cid={Uri.EscapeDataString(cid)}&owner={Uri.EscapeDataString(vmId)}&manifestVersion={manifestVersion}";
-            var response = await _blockstoreClient.PostAsync(url, content, ct);
+            var url = $"{blockstoreAddr}/blocks?cid={Uri.EscapeDataString(cid)}&owner={Uri.EscapeDataString(owner)}&manifestVersion={manifestVersion}";
+            using var response = await blockstore.PostAsync(url, content, ct);
 
             if (!response.IsSuccessStatusCode)
             {
                 // End the cycle: a version must not name a block that no store has. The
                 // state is not saved, so the next cycle pushes the changed blocks again.
                 var err = await response.Content.ReadAsStringAsync(ct);
-                throw new InvalidOperationException(
+                throw new BlockRefusedException(response.StatusCode,
                     $"Block store refused block {cid[..16]}: HTTP {(int)response.StatusCode} {err.Trim()}");
             }
+            pushed?.Invoke(++count);
         }
     }
 
@@ -749,9 +756,10 @@ public class LazysyncDaemon : BackgroundService
     // BlockStore VM discovery
     // ═══════════════════════════════════════════════════════════════════════
 
-    private async Task<string?> FindBlockstoreApiAsync(CancellationToken ct)
+    private string? FindBlockstoreApi() => BlockStoreApiOf(_vmManager.GetRunningVms());
+
+    internal static string? BlockStoreApiOf(IEnumerable<VmInstance> vms)
     {
-        var vms = _vmManager.GetRunningVms();
         var blockstoreVm = vms.FirstOrDefault(v => v.Spec.Role == VmRole.BlockStore);
         if (blockstoreVm == null || string.IsNullOrEmpty(blockstoreVm.Spec.IpAddress))
             return null;
@@ -795,6 +803,12 @@ public class LazysyncDaemon : BackgroundService
 
     private string StatePath(string vmId) =>
         Path.Combine(_vmOptions.VmStoragePath, vmId, "lazysync.json");
+}
+
+/// <summary>The node's block store didn't take a block. 507: it is full.</summary>
+internal sealed class BlockRefusedException(System.Net.HttpStatusCode status, string message) : InvalidOperationException(message)
+{
+    public System.Net.HttpStatusCode Status => status;
 }
 
 // ════════════════════════════════════════════════════════════════════════════

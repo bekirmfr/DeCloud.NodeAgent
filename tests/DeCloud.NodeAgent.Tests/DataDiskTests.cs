@@ -20,6 +20,7 @@ using Xunit;
 
 namespace DeCloud.NodeAgent.Tests;
 
+[Collection("Port 5090")]
 public sealed class DataDiskTests : IDisposable
 {
     private readonly string _storage = Directory.CreateTempSubdirectory("data-disk-").FullName;

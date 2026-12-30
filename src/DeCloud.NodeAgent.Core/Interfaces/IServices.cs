@@ -67,6 +67,10 @@ public interface IVmManager
     /// old size again and stays off.
     /// </summary>
     Task<VmOperationResult> StartVmAsync(string vmId, VmSize size, CancellationToken ct = default);
+
+    /// <summary>Starts a VM that is off with the disk that <c>VmSnapshots</c> built. If that fails, it keeps its own.</summary>
+    Task<VmOperationResult> StartVmFromSnapshotAsync(string vmId, string snapshotId, CancellationToken ct = default) =>
+        Task.FromResult(VmOperationResult.Fail(vmId, "This VM can't go back to a snapshot", "NOT_SUPPORTED"));
     Task<VmOperationResult> StopVmAsync(string vmId, bool force = false, CancellationToken ct = default);
     Task<VmOperationResult> RestartVmAsync(string vmId, bool force = false, CancellationToken ct = default);
     Task<VmOperationResult> DeleteVmAsync(string vmId, CancellationToken ct = default);

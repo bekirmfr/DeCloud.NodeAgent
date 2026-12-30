@@ -5,12 +5,14 @@ using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
+using DeCloud.NodeAgent.Services;
 using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -834,6 +836,7 @@ public class LibvirtVmManager : IVmManager
             {
                 dataDiskPath = await EnsureDataDiskAsync(spec, ct);
 
+                if (spec.Snapshot != null) spec.DiskChunkMap = await ReadSnapshotAsync(spec.Snapshot, ct);
                 if (spec.DiskChunkMap is { Count: > 0 })
                 {
                     // ── Migration path ────────────────────────────────────
@@ -845,7 +848,7 @@ public class LibvirtVmManager : IVmManager
                     instance.DiskPath = diskPath;
 
                     await ReconstructDiskAsync(
-                        spec.Id, diskPath, spec.DiskChunkMap, spec.DiskBytes, ct);
+                        spec.Id, diskPath, spec.DiskChunkMap, spec.DiskBytes, spec.Snapshot, _ => { }, ct);
 
                     _logger.LogInformation(
                         "VM {VmId}: disk reconstruction complete", spec.Id);
@@ -1177,11 +1180,15 @@ public class LibvirtVmManager : IVmManager
     /// No qemu-img rebase, no backing chain — the manifest CIDs are the
     /// full contract. See PHASE_I_FULL_DISK_REPLICATION.md §3.3.
     /// </summary>
-    private async Task ReconstructDiskAsync(
+    /// <param name="snapshot">What the blocks belong to in the stores, if not to the VM itself.</param>
+    /// <param name="progress">Told how many blocks are written.</param>
+    internal async Task ReconstructDiskAsync(
         string ownerId,
         string diskPath,
         Dictionary<long, string> chunkMap,
         long virtualSizeBytes,
+        SnapshotSource? snapshot,
+        Action<int> progress,
         CancellationToken ct)
     {
         var rawPath = diskPath + ".migration.raw";
@@ -1208,27 +1215,14 @@ public class LibvirtVmManager : IVmManager
                 // The store may have to get a block from another node first. It gives up by
                 // itself when nothing arrives, so this only has to be longer than one block
                 // takes on a slow line.
-                using var http = new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(30) })
-                {
-                    Timeout = TimeSpan.FromMinutes(10)
-                };
-                http.DefaultRequestHeaders.Authorization = await _obligationState.GetBlockStoreKeyAsync(ct);
-
-                var blockstoreVm = _vms.Values
-                    .FirstOrDefault(v => v.Spec.Role == VmRole.BlockStore &&
-                        v.Status == VmStatus.Running);
-
-                var blockstoreAddr = blockstoreVm?.Spec.IpAddress is { Length: > 0 } ip
-                    ? $"http://{ip}:5090"
-                    : null;
-
-                if (string.IsNullOrEmpty(blockstoreAddr))
-                    throw new Exception("No local BlockStore VM running — cannot reconstruct disk");
+                var (http, blockstoreAddr) = await BlockStoreAsync(ct);
+                using var _ = http;
 
                 var keys = new CopyKeyRing(ownerId, _orchestrator.Value, _logger);
                 var locks = await keys.LockedForAsync(ct);
                 // What the first copy round finds: only blocks that change here are sent again.
                 var known = new NodeAgent.Services.LazysyncState { Chunks = new(chunkMap), LockedFor = locks == null ? null : CopyKeys.NameOf(locks) };
+                var written = 0;
                 for (var left = chunkMap.OrderBy(kv => kv.Key).ToList(); left.Count > 0;)
                 {
                     var locked = new List<KeyValuePair<long, string>>();
@@ -1239,7 +1233,7 @@ public class LibvirtVmManager : IVmManager
                         // ?owner= causes the blockstore to index this CID under the VM's
                         // owner file on receipt, making it visible to /owners/{vmId} queries
                         // and the pre-flight check on subsequent migrations.
-                        var url = $"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}?owner={Uri.EscapeDataString(ownerId)}";
+                        var url = $"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}?owner={Uri.EscapeDataString(snapshot?.Id ?? ownerId)}";
                         HttpResponseMessage response;
                         try
                         {
@@ -1271,11 +1265,14 @@ public class LibvirtVmManager : IVmManager
 
                         raw.Seek(offset, SeekOrigin.Begin);
                         await raw.WriteAsync(bytes, ct);
+                        progress(++written);
                     }
                     left = locked;
                     if (left.Count > 0) await keys.UntilOneOpensAsync(ct);
                 }
-                await known.SaveAsync(Path.Combine(Path.GetDirectoryName(diskPath)!, "lazysync.json"));
+                // The blocks of a snapshot are not the VM's own: its copies begin anew.
+                if (snapshot == null)
+                    await known.SaveAsync(Path.Combine(Path.GetDirectoryName(diskPath)!, "lazysync.json"));
             } // FileStream disposed — file is flushed
 
             // ── Step 4: Convert raw → qcow2 ─────────────────────────────────
@@ -1299,6 +1296,40 @@ public class LibvirtVmManager : IVmManager
         }
     }
 
+    /// <summary>Which block of a snapshot belongs where on the disk.</summary>
+    internal async Task<Dictionary<long, string>> ReadSnapshotAsync(SnapshotSource snapshot, CancellationToken ct)
+    {
+        var (http, blockstoreAddr) = await BlockStoreAsync(ct);
+        using var _ = http;
+        var chunkMap = new Dictionary<long, string>();
+        foreach (var list in snapshot.Lists)
+        {
+            using var response = await http.GetAsync(
+                $"{blockstoreAddr}/blocks/{Uri.EscapeDataString(list)}?owner={Uri.EscapeDataString(snapshot.Id)}", ct);
+            if (!response.IsSuccessStatusCode)
+                throw new Exception($"BlockStore returned {response.StatusCode} for a list of snapshot {snapshot.Id}");
+            // "<place in bytes> <block>", as the block stores write it (blockstore/src/confirm.go).
+            foreach (var line in (await response.Content.ReadAsStringAsync(ct)).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var space = line.IndexOf(' ');
+                chunkMap.Add(long.Parse(line.AsSpan(0, space), CultureInfo.InvariantCulture), line[(space + 1)..]);
+            }
+        }
+        return chunkMap;
+    }
+
+    /// <summary>The block store on this node. The caller disposes the client.</summary>
+    private async Task<(HttpClient Http, string Address)> BlockStoreAsync(CancellationToken ct)
+    {
+        var address = LazysyncDaemon.BlockStoreApiOf(GetRunningVms())
+            ?? throw new Exception("No local BlockStore VM running — cannot reconstruct disk");
+        return (new HttpClient(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(30) })
+        {
+            Timeout = TimeSpan.FromMinutes(10),
+            DefaultRequestHeaders = { Authorization = await _obligationState.GetBlockStoreKeyAsync(ct) }
+        }, address);
+    }
+
     private async Task SaveVmMetadataAsync(string vmDir, VmSpec spec, CancellationToken ct)
     {
         var metadataPath = Path.Combine(vmDir, "metadata.json");
@@ -1306,11 +1337,16 @@ public class LibvirtVmManager : IVmManager
             JsonSerializer.Serialize(spec, JsonOptions.Default), ct);
     }
 
-    public Task<VmOperationResult> StartVmAsync(string vmId, CancellationToken ct = default) => StartAsync(vmId, null, ct);
+    public Task<VmOperationResult> StartVmAsync(string vmId, CancellationToken ct = default) =>
+        StartAsync(vmId, vm => StartDomainAsync(vm, ct), ct);
 
-    public Task<VmOperationResult> StartVmAsync(string vmId, VmSize size, CancellationToken ct = default) => StartAsync(vmId, size, ct);
+    public Task<VmOperationResult> StartVmAsync(string vmId, VmSize size, CancellationToken ct = default) =>
+        StartAsync(vmId, vm => StartWithSizeAsync(vm, size, ct), ct);
 
-    private async Task<VmOperationResult> StartAsync(string vmId, VmSize? size, CancellationToken ct)
+    public Task<VmOperationResult> StartVmFromSnapshotAsync(string vmId, string snapshotId, CancellationToken ct = default) =>
+        StartAsync(vmId, vm => StartWithDiskAsync(vm, SnapshotDiskPath(vmId, snapshotId), ct), ct);
+
+    private async Task<VmOperationResult> StartAsync(string vmId, Func<VmInstance, Task<VmOperationResult>> start, CancellationToken ct)
     {
         if (!_initialized) await InitializeAsync(ct);
 
@@ -1376,7 +1412,8 @@ public class LibvirtVmManager : IVmManager
         try
         {
             if (round != null) await round.EndAsync(ct);
-            return size == null ? await StartDomainAsync(instance, ct) : await StartWithSizeAsync(instance, size, ct);
+            if (Directory.Exists(Path.GetDirectoryName(DiskPath(vmId)))) SettleDisk(vmId);
+            return await start(instance);
         }
         finally
         {
@@ -1409,6 +1446,57 @@ public class LibvirtVmManager : IVmManager
 
         _logger.LogError("Failed to start VM {VmId}: {Error}", vmId, result.StandardError);
         return VmOperationResult.Fail(vmId, result.StandardError, "START_FAILED");
+    }
+
+    internal string DiskPath(string vmId) => Path.Combine(_options.VmStoragePath, vmId, "disk.qcow2");
+
+    /// <summary>The disk of a snapshot that the VM is to go back to, once it is built.</summary>
+    internal string SnapshotDiskPath(string vmId, string snapshotId) => $"{DiskPath(vmId)}.snapshot-{snapshotId}";
+
+    // The VM's disk, while it is not known yet whether the VM starts with another one.
+    private string DiskBeforePath(string vmId) => DiskPath(vmId) + ".before";
+
+    /// <summary>
+    /// The agent may have been killed in the middle of StartWithDiskAsync. Without a disk, the VM
+    /// gets its own back. With one, it had already gone back to the snapshot.
+    /// </summary>
+    private void SettleDisk(string vmId)
+    {
+        if (!File.Exists(DiskPath(vmId)) && File.Exists(DiskBeforePath(vmId))) File.Move(DiskBeforePath(vmId), DiskPath(vmId));
+        File.Delete(DiskBeforePath(vmId));
+    }
+
+    /// <summary>Starts the VM with another disk. If that doesn't work, it has its own again.</summary>
+    private async Task<VmOperationResult> StartWithDiskAsync(VmInstance instance, string newDisk, CancellationToken ct)
+    {
+        var vmId = instance.VmId;
+        var state = await _executor.ExecuteAsync("virsh", $"domstate {vmId}", ct);
+        if (!state.Success || state.StandardOutput.Trim() != "shut off")
+            return VmOperationResult.Fail(vmId, "The VM must be off to go back to a snapshot", "NOT_OFF");
+        if (!File.Exists(newDisk))
+            return VmOperationResult.Fail(vmId, "The disk of the snapshot is not on this node", "NO_SNAPSHOT_DISK");
+
+        var definition = await _executor.ExecuteAsync("virsh", $"dumpxml --inactive {vmId}", ct);
+        if (!definition.Success)
+            return VmOperationResult.Fail(vmId, definition.StandardError.Trim(), "LIBVIRT_UNAVAILABLE");
+        if (XDocument.Parse(definition.StandardOutput).Descendants("disk").First(d => (string?)d.Attribute("device") == "disk")
+                .Element("source")?.Attribute("file")?.Value != DiskPath(vmId))
+            return VmOperationResult.Fail(vmId, "The VM uses another disk now", "OTHER_DISK");
+
+        File.Move(DiskPath(vmId), DiskBeforePath(vmId));
+        File.Move(newDisk, DiskPath(vmId));
+        VmOperationResult? started = null;
+        try
+        {
+            started = await StartDomainAsync(instance, ct);
+        }
+        finally
+        {
+            if (started?.Success != true) File.Move(DiskBeforePath(vmId), DiskPath(vmId), overwrite: true);
+            else File.Delete(DiskBeforePath(vmId));
+        }
+        if (started.Success) _logger.LogInformation("VM {VmId} went back to a snapshot", vmId);
+        return started;
     }
 
     /// <summary>
@@ -2541,7 +2629,8 @@ public class LibvirtVmManager : IVmManager
                     // Remove MAC-bound netplan before networkd starts — overlay netplan
                     // contains the source node's MAC address which causes network-online.target
                     // to hang forever on the receiving node (different MAC).
-                    "  - \"printf 'network:\\\\n  version: 2\\\\n  ethernets:\\\\n    enp1s0:\\\\n      dhcp4: true\\\\n' > /etc/netplan/50-cloud-init.yaml\"\n";
+                    "  - \"printf 'network:\\\\n  version: 2\\\\n  ethernets:\\\\n    enp1s0:\\\\n      dhcp4: true\\\\n' > /etc/netplan/50-cloud-init.yaml\"\n" +
+                    (spec.Snapshot != null ? OwnMachineId(spec.Id) : "");
 
                 _logger.LogInformation(
                     "VM {VmId}: migration — using minimal cloud-init to preserve overlay state",
@@ -2558,6 +2647,8 @@ public class LibvirtVmManager : IVmManager
                 ? $"migration-{spec.Id}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}"
                 : spec.Id;
             var metaData = $"instance-id: {instanceId}\nlocal-hostname: {spec.Name}\n";
+            // Runs bootcmd before the network starts, see OwnMachineId.
+            if (spec.Snapshot != null) metaData += "dsmode: local\n";
             await File.WriteAllTextAsync(metaDataPath, metaData, ct);
 
             if (spec.DiskChunkMap is { Count: > 0 })
@@ -2625,6 +2716,15 @@ public class LibvirtVmManager : IVmManager
             throw;
         }
     }
+
+    /// <summary>
+    /// A new VM made from a snapshot carries the machine id of the VM the snapshot was taken of.
+    /// systemd-networkd asks for its address with that id, so on one node both would get the same
+    /// address. The id has to change before the network starts. CloudInitCleaner empties it only
+    /// on nodes with a kernel for libguestfs or with the nbd module.
+    /// </summary>
+    internal static string OwnMachineId(string vmId) =>
+        $"  - \"[ ! -e /etc/machine-id ] || echo {Guid.Parse(vmId):N} > /etc/machine-id\"\n";
 
     /// <summary>
     /// Ensure qemu-guest-agent is installed and explicitly started in cloud-init.
