@@ -3637,6 +3637,8 @@ ${BOLD}WIREGUARD:${NC}
 
 ${BOLD}DASHBOARD:${NC}
     dashboard               Launch the TUI dashboard
+    api <path> [args]       Ask the node program directly, e.g. api /api/vms
+                            (further arguments go to curl, e.g. -X POST -d '{}')
       --node-only             Node agent only (no orchestrator needed)
       --url <url>             Override orchestrator URL
       --token <jwt>           Override API token
@@ -3734,6 +3736,24 @@ cmd_dashboard() {
         exec sudo HOME="$HOME" "$shim" "$@"
     fi
     exec "$shim" "$@"
+}
+
+# ============================================================================
+# API COMMAND
+# ============================================================================
+
+# What 'curl http://localhost:5100/api/...' was: the node program answers its own
+# machine only through its socket, and only to root.
+cmd_api() {
+    if [[ $# -lt 1 || "$1" != /* ]]; then
+        log_error "A path is required, for example: sudo $SCRIPT_NAME api /api/dashboard/summary"
+        exit $EXIT_USAGE
+    fi
+    local path="$1"; shift
+    agent_curl -sS --fail-with-body "$@" "${NODE_AGENT_URL}${path}"
+    local code=$?
+    echo ""
+    return $code
 }
 
 # ============================================================================
@@ -3835,6 +3855,7 @@ main() {
         relay)        cmd_relay      "$@" ;;
         wg)           cmd_wg         "$@" ;;
         dashboard)    cmd_dashboard  "$@" ;;
+        api)          cmd_api        "$@" ;;
         version)      cmd_version ;;
         *)
             log_error "Unknown command: $command"
