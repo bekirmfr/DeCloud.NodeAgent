@@ -2428,33 +2428,42 @@ cmd_evaluate() {
     echo ""
     if ! check_service_running; then log_error "Service not running"; exit $EXIT_ERROR; fi
 
+    if ! wait_for_agent_api 1; then
+        log_info "The node software is still starting. Waiting for it..."
+        if ! wait_for_agent_api 60; then
+            log_error "The node software doesn't answer. The reason is in the log: sudo $SCRIPT_NAME logs --journal -n 50"
+            exit $EXIT_API_ERROR
+        fi
+    fi
+
     log_info "Measuring the processor and the network, then evaluating. This takes one to two minutes..."
     echo ""
 
-    local result
-    if result=$(api_post "/api/orchestrator/evaluate" "{}" 2>/dev/null); then
+    # Not api_post: it keeps the reason of a failure to itself.
+    local result http_code
+    result=$(curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -d "{}" \
+        --connect-timeout 5 "${NODE_AGENT_URL}/api/orchestrator/evaluate" 2>/dev/null) || true
+    http_code=${result##*$'\n'}
+    result=${result%$'\n'*}
+    if [[ "$http_code" == 200 ]]; then
         log_success "Evaluation completed"
         echo ""
 
         local eval; eval=$(echo "$result" | jq '.performanceEvaluation // empty')
 
         echo -e "${BOLD}Performance:${NC}"
-        echo "  Benchmark Score:  $(echo "$eval" | jq -r '.benchmarkScore     // "N/A"')"
-        echo "  Capped Score:     $(echo "$eval" | jq -r '.cappedBenchmarkScore // "N/A"')"
-        printf "  Points per Core:  %s\n" "$(echo "$eval" | jq -r '.pointsPerCore      // "N/A"')"
+        echo "  Compute Points:   $(echo "$eval" | jq -r '.totalComputePoints // "N/A"')"
+        echo "  Processor Score:  $(echo "$eval" | jq -r '.benchmarkScore     // "N/A"')"
         echo "  Highest Tier:     $(tier_label "$(echo "$eval" | jq -r '.highestTier')")"
 
         echo ""
         echo -e "${BOLD}Processor, measured by the orchestrator:${NC}"
-        if echo "$result" | jq -e '.processorSpeed' >/dev/null; then
-            echo "$result" | jq -r '.processorSpeed |
-                "  This node claims: \(.claimedCores) cores", "  Delivered:        the work of \(.coresDelivered) of its fastest core"'
-            if echo "$result" | jq -e '.processorSpeed | .coresDelivered < 0.8 * .claimedCores' >/dev/null; then
-                log_warn "Clearly less than claimed. Other programs may have been busy: evaluate again at a quiet time."
-                log_info "It can also be normal, for example with slower cores in the processor or a shared server."
-            fi
-        else
-            log_warn "Not measured: $(echo "$result" | jq -r '.processorTestProblem // "unknown reason"'). An earlier result stays."
+        echo "$result" | jq -r '.processorSpeed |
+            "  This node claims: \(.claimedCores) cores", "  Delivered:        the work of \(.coresDelivered) of its fastest core"'
+        if echo "$result" | jq -e '.processorSpeed | .coresDelivered < 0.8 * .claimedCores' >/dev/null; then
+            log_warn "Clearly less than claimed, and the compute points follow what was delivered."
+            log_info "If other programs were busy, evaluate again at a quiet time."
+            log_info "It can also be normal: most processors run slower when all their cores are busy."
         fi
 
         echo ""
@@ -2478,8 +2487,9 @@ cmd_evaluate() {
         log_info "Run '$SCRIPT_NAME login' to go live."
     else
         log_error "Evaluation failed. The node keeps its earlier score."
-        if ! command -v sysbench >/dev/null 2>&1; then
-            log_info "The speed test needs sysbench: sudo apt-get install sysbench"
+        # The node's own words are one plain line; anything else belongs in the log.
+        if [[ -n "$result" && "$result" != *[{}\<]* ]]; then
+            log_info "$result"
         else
             log_info "The reason is in the log: sudo $SCRIPT_NAME logs --journal -n 50"
         fi

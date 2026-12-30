@@ -64,7 +64,7 @@ public sealed class VmSizeTests : IAsyncLifetime
             }),
             _repository, 
             Mock.Of<INodeStateService>(n => n.PerformanceEvaluation == new NodePerformanceEvaluation { TotalComputePoints = 40 }),
-            Mock.Of<IObligationStateService>(),
+            Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
             new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
         await _manager.InitializeAsync();

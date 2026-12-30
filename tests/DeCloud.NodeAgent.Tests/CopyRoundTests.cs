@@ -48,7 +48,7 @@ public sealed class CopyRoundTests : IAsyncLifetime
                 ImageCachePath = Path.Combine(_storage, "images"),
                 ReconcileOnStartup = false,
             }),
-            _repository, Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(),
+            _repository, Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
             new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
         await _manager.InitializeAsync();

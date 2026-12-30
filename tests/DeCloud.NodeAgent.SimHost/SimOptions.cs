@@ -16,7 +16,6 @@ public sealed class SimOptions
 
     // Fake hardware reported by SimulatedResourceDiscovery.
     public int CpuCores { get; set; } = 4;
-    public int BenchmarkScore { get; set; } = 1000;
     public int MemoryGb { get; set; } = 8;
     public int StorageGb { get; set; } = 80;
     // What the orchestrator's speed test measures too (SimulatedLine).

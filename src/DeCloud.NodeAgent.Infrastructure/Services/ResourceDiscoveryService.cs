@@ -17,7 +17,6 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
     private readonly INodeMetadataService _nodeMetadata;
     private readonly VmRepository _vmRepository;
     private readonly ILogger<ResourceDiscoveryService> _logger;
-    private readonly ICpuBenchmarkService _benchmarkService;
     private readonly bool _isWindows;
 
     // Caching fields
@@ -25,7 +24,6 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
     private readonly SemaphoreSlim _discoverySemaphore = new(1, 1);
     private DateTime _lastDiscoveryTime = DateTime.MinValue;
     private static readonly TimeSpan DiscoveryCacheDuration = TimeSpan.FromHours(1);
-    private int? _cachedBenchmarkScore = null;
 
     // CPU usage measurement cache — avoids paying the 500ms delta cost on every call
     private double _cachedCpuUsage;
@@ -37,15 +35,13 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
         INodeStateService nodeState,
         INodeMetadataService nodeMetadata,
         VmRepository vmRepository,
-        ILogger<ResourceDiscoveryService> logger,
-        ICpuBenchmarkService benchmarkService)
+        ILogger<ResourceDiscoveryService> logger)
     {
         _executor = executor;
         _nodeState = nodeState;
         _nodeMetadata = nodeMetadata;
         _vmRepository = vmRepository;
         _logger = logger;
-        _benchmarkService = benchmarkService;
         _isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
     }
 
@@ -93,8 +89,7 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
     }
 
     /// <summary>
-    /// Perform full hardware discovery with CPU benchmark
-    /// This operation takes 15-30 seconds and caches the result
+    /// Perform full hardware discovery and cache the result
     /// </summary>
     public async Task<HardwareInventory> DiscoverAllAsync(CancellationToken ct = default)
     {
@@ -189,12 +184,11 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
             _lastDiscoveryTime = DateTime.UtcNow;
 
             _logger.LogInformation(
-                "✓ Discovery complete: {Cores} cores, {Memory}GB RAM, {Storage}GB disk, {Gpus} GPUs, Benchmark: {Score}",
+                "✓ Discovery complete: {Cores} cores, {Memory}GB RAM, {Storage}GB disk, {Gpus} GPUs",
                 inventory.Cpu.LogicalCores,
                 inventory.Memory.TotalBytes / 1024 / 1024 / 1024,
                 inventory.Storage.Sum(s => s.TotalBytes) / 1024 / 1024 / 1024,
-                inventory.Gpus.Count,
-                inventory.Cpu.BenchmarkScore);
+                inventory.Gpus.Count);
 
             return inventory;
         }
@@ -204,17 +198,17 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
         }
     }
 
-    public async Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default, bool runBenchmark = true)
+    public async Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default)
     {
         return _isWindows
-            ? await GetCpuInfoWindowsAsync(ct, runBenchmark)
-            : await GetCpuInfoLinuxAsync(ct, runBenchmark);
+            ? await GetCpuInfoWindowsAsync(ct)
+            : await GetCpuInfoLinuxAsync(ct);
     }
 
     /// <summary>
     /// Enhanced Windows CPU detection with architecture
     /// </summary>
-    private async Task<CpuInfo> GetCpuInfoWindowsAsync(CancellationToken ct, bool runBenchmark = true)
+    private async Task<CpuInfo> GetCpuInfoWindowsAsync(CancellationToken ct)
     {
         var info = new CpuInfo { Flags = new List<string>() };
 
@@ -265,34 +259,7 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
 
         info.AvailableVCpus = Math.Max(1, info.LogicalCores);
 
-        // Only run benchmark if requested (avoid repeated benchmarks)
-        if (runBenchmark)
-        {
-            try
-            {
-                _logger.LogInformation("Running CPU benchmark for node performance evaluation...");
-                var benchmarkResult = await _benchmarkService.RunBenchmarkAsync(ct);
-                info.BenchmarkScore = benchmarkResult.Score;
-                _cachedBenchmarkScore = benchmarkResult.Score;
-
-                _logger.LogInformation(
-                    "CPU Benchmark: {Score} score via {Method} ({Details})",
-                    benchmarkResult.Score,
-                    benchmarkResult.Method,
-                    benchmarkResult.Details);
-            }
-            catch (Exception ex)
-            {
-                // No made-up score: 0 means "not measured", and an evaluation refuses it.
-                _logger.LogError(ex, "CPU benchmark failed; this node has no new score");
-                info.BenchmarkScore = 0;
-            }
-        }
-        else
-        {
-            // Use cached benchmark score
-            info.BenchmarkScore = _cachedBenchmarkScore ?? 0;
-        }
+        info.BenchmarkScore = 0; // the orchestrator measures it
 
         return info;
     }
@@ -300,7 +267,7 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
     /// <summary>
     /// Enhanced Linux CPU detection with architecture
     /// </summary>
-    private async Task<CpuInfo> GetCpuInfoLinuxAsync(CancellationToken ct, bool runBenchmark = true)
+    private async Task<CpuInfo> GetCpuInfoLinuxAsync(CancellationToken ct)
     {
         var info = new CpuInfo { Flags = new List<string>() };
 
@@ -384,34 +351,7 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
         // Measure actual CPU usage via /proc/stat delta (two 500ms samples)
         info.UsagePercent = await MeasureCpuUsageAsync(ct);
 
-        // Only run benchmark if requested (avoid repeated benchmarks)
-        if (runBenchmark)
-        {
-            try
-            {
-                _logger.LogInformation("Running CPU benchmark for node performance evaluation...");
-                var benchmarkResult = await _benchmarkService.RunBenchmarkAsync(ct);
-                info.BenchmarkScore = benchmarkResult.Score;
-                _cachedBenchmarkScore = benchmarkResult.Score;
-
-                _logger.LogInformation(
-                    "CPU Benchmark: {Score} score via {Method} ({Details})",
-                    benchmarkResult.Score,
-                    benchmarkResult.Method,
-                    benchmarkResult.Details);
-            }
-            catch (Exception ex)
-            {
-                // No made-up score: 0 means "not measured", and an evaluation refuses it.
-                _logger.LogError(ex, "CPU benchmark failed; this node has no new score");
-                info.BenchmarkScore = 0;
-            }
-        }
-        else
-        {
-            // Use cached benchmark score
-            info.BenchmarkScore = _cachedBenchmarkScore ?? 0;
-        }
+        info.BenchmarkScore = 0; // the orchestrator measures it
 
         return info;
     }
@@ -1130,8 +1070,7 @@ public class ResourceDiscoveryService : IResourceDiscoveryService
 
     public async Task<ResourceSnapshot> GetCurrentSnapshotAsync(CancellationToken ct = default)
     {
-        // Skip benchmarking during snapshots - only run during full discovery
-        var cpu = await GetCpuInfoAsync(ct, runBenchmark: false);
+        var cpu = await GetCpuInfoAsync(ct);
         var memory = await GetMemoryInfoAsync(ct);
         var storage = await GetStorageInfoAsync(ct);
         var gpus = await GetGpuInfoAsync(ct);

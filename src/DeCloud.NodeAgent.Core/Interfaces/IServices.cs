@@ -36,7 +36,7 @@ public interface IResourceDiscoveryService
 {
     Task<HardwareInventory?> GetInventoryCachedAsync(CancellationToken ct = default);
     Task<HardwareInventory> DiscoverAllAsync(CancellationToken ct = default);
-    Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default, bool runBenchmark = true);
+    Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default);
     Task<MemoryInfo> GetMemoryInfoAsync(CancellationToken ct = default);
     Task<List<StorageInfo>> GetStorageInfoAsync(CancellationToken ct = default);
     /// <summary>Free bytes on the disk that holds <paramref name="path"/>.</summary>
@@ -259,7 +259,13 @@ public record ManifestReceipt(int Version, int? ConfirmedVersion);
 /// </summary>
 public interface IOrchestratorClient
 {
+    /// <summary>Reads who this node is and its login, from this machine only.</summary>
     Task InitializeAsync(CancellationToken ct = default);
+    /// <summary>
+    /// Gets the evaluation, scheduling settings and allocation that the orchestrator holds. Takes
+    /// minutes when it doesn't answer, so nothing may wait for it: until then, what is on disk counts.
+    /// </summary>
+    Task FetchStateAsync(CancellationToken ct = default);
     string? NodeId { get; }
 
     string? WalletAddress { get; }
@@ -313,7 +319,7 @@ public interface IOrchestratorClient
     /// </summary>
     /// <remarks>
     /// Returns orchestrator's evaluation of this node including:
-    /// - Benchmark scores (raw and capped)
+    /// - The processor's score, as the orchestrator measured it
     /// - Points per core calculation
     /// - Eligible tiers and their capabilities
     /// - Highest eligible tier
@@ -347,7 +353,7 @@ public interface IOrchestratorClient
     Task<NodeAllocateResponse?> GetAllocationAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Evaluate node: benchmark, receive obligations, persist all state.
+    /// Evaluate node: let the orchestrator measure it, receive obligations, persist all state.
     /// Primary lifecycle step between register and login.
     /// Endpoint: POST /api/nodes/me/evaluate
     /// </summary>
@@ -398,7 +404,8 @@ public interface IOrchestratorClient
         long totalBytes,
         bool isSeeding = false,
         int replicationFactor = 3,
-         Dictionary<long, string>? chunkMap = null,
+        Dictionary<long, string>? chunkMap = null,
+        CopyReaders readers = CopyReaders.Holders,
         CancellationToken ct = default);
 
     /// <summary>
@@ -410,6 +417,18 @@ public interface IOrchestratorClient
 
     /// <summary>Send one of the block lists that the orchestrator asked for.</summary>
     Task SendBlockListAsync(byte[] list, CancellationToken ct = default);
+
+    /// <summary>
+    /// Who has to be able to open the copies of a VM. Null if the orchestrator doesn't want them
+    /// encrypted, as one of an earlier release. Throws if it can't be asked.
+    /// </summary>
+    Task<CopyLocks?> GetCopyLocksAsync(string vmId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Has the key of a VM's copies opened, to rebuild the VM on this node. Null if the
+    /// orchestrator can't do that and waits for the VM's owner.
+    /// </summary>
+    Task<CopyKey?> OpenCopyKeyAsync(string vmId, LockedCopyKey locked, CancellationToken ct = default);
 
     /// <summary>
     /// Fetch ingress public URLs for all VMs on this node from the orchestrator.

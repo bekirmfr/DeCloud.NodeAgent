@@ -40,7 +40,7 @@ Usual:
   Set it, otherwise the agent asks public IP services on the internet.
 - `Node__Name`, `Node__Country` (default `ZZ`), `Node__Region` (default `default`).
 
-Fake hardware (`Sim__*`): `CpuCores` 4, `BenchmarkScore` 1000, `MemoryGb` 8,
+Fake hardware (`Sim__*`): `CpuCores` 4, `MemoryGb` 8,
 `StorageGb` 80, `BandwidthMbps` 40, `VmBootSeconds` 3, `FailResizeToCores` 0, `FailCreateFor`
 (comma-separated VM ids whose create fails, for failure tests),
 `VmDiskBlocks` 100 (blocks on a replicated VM's disk), `BlockCopies` 5

@@ -89,7 +89,7 @@ public class OrchestratorController : ControllerBase
     }
 
     /// <summary>
-    /// Request full evaluation (benchmark + obligations + templates).
+    /// Request full evaluation (measurement + obligations + templates).
     /// Primary lifecycle step after register, before login.
     /// </summary>
     [HttpPost("evaluate")]
@@ -100,7 +100,7 @@ public class OrchestratorController : ControllerBase
         {
             evaluation = await _orchestratorClient.EvaluateNodeAsync(ct);
         }
-        catch (BenchmarkFailedException ex)
+        catch (EvaluationFailedException ex)
         {
             return StatusCode(500, ex.Message);
         }

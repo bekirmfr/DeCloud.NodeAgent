@@ -3,6 +3,7 @@ using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
+using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
 using Microsoft.Extensions.Hosting;
@@ -40,7 +41,8 @@ namespace DeCloud.NodeAgent.Services;
 ///   4. Compare against stored manifest: push only genuinely changed chunks
 ///      (content-addressed dedup across all VMs sharing an image), and those
 ///      that the BlockStore VM has lost.
-///   5. POST each new block to the local BlockStore VM HTTP API (POST /blocks).
+///   5. Encrypt each new block (CopyCipher) and POST it to the local BlockStore VM HTTP API
+///      (POST /blocks).
 ///   6. Update the in-memory + on-disk manifest state.
 ///   7. POST updated manifest to the orchestrator.
 ///   8. MergeOverlayAsync — merges the new overlay back into disk.qcow2
@@ -116,6 +118,7 @@ public class LazysyncDaemon : BackgroundService
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly LibvirtVmManagerOptions _vmOptions;
     private readonly IObligationStateService _obligationState;
+    private readonly CopyKeys _copyKeys;
     private readonly HttpClient _blockstoreClient;
     private readonly ILogger<LazysyncDaemon> _logger;
     private HashSet<string> _moving = []; // as the block store was told last
@@ -126,6 +129,7 @@ public class LazysyncDaemon : BackgroundService
         IOrchestratorClient orchestratorClient,
         IOptions<LibvirtVmManagerOptions> vmOptions,
         IObligationStateService obligationState,
+        CopyKeys copyKeys,
         HttpClient blockstoreClient,
         ILogger<LazysyncDaemon> logger)
     {
@@ -134,6 +138,7 @@ public class LazysyncDaemon : BackgroundService
         _orchestratorClient = orchestratorClient;
         _vmOptions = vmOptions.Value;
         _obligationState = obligationState;
+        _copyKeys = copyKeys;
         _blockstoreClient = blockstoreClient;
         _logger = logger;
     }
@@ -429,6 +434,10 @@ public class LazysyncDaemon : BackgroundService
         List<long> zeroedChunks;
         long totalBytes;
         var isSeeding = state.Version == 0;
+        var prints = new Dictionary<long, string>();
+        var (cipher, lockedFor, readers) = await _copyKeys.ForAsync(vm.VmId, Path.GetDirectoryName(diskPath)!, _moving.Contains(vm.VmId), ct);
+        using var _ = cipher;
+        if (state.LockedFor != lockedFor) state.Prints.Clear(); // then every block counts as changed
 
         // Nobody else could send them: without this, no later version would ever be complete.
         var lost = await LostBlocksAsync(blockstoreAddr, state.Chunks.Values.Distinct().ToList(), ct);
@@ -439,15 +448,15 @@ public class LazysyncDaemon : BackgroundService
         using (var disk = await FrozenDisk.OpenAsync(diskPath, FrozenDiskSocket, ct))
         {
             // ── Step 2-4: Scan, compute CIDs, diff against manifest ────────────
-            (changedChunks, zeroedChunks, totalBytes) = await ScanChunksAsync(disk, state, lost, ct);
+            (changedChunks, zeroedChunks, totalBytes) = await ScanChunksAsync(disk, state, lost, cipher, prints, ct);
 
-            if (!evenIfSame && changedChunks.Count == 0 && zeroedChunks.Count == 0) return null;
+            if (!evenIfSame && !isSeeding && changedChunks.Count == 0 && zeroedChunks.Count == 0) return null;
 
             // Step 5: Push new blocks to BlockStore
             // All changed blocks are pushed in a single cycle — no cap applied.
             // The receiver's worker pool handles the burst safely. See class-level
             // comment on SeedingMaxBlocksPerCycle for full rationale.
-            await PushBlocksAsync(vm.VmId, disk, changedChunks, blockstoreAddr, state.Version + 1, ct);
+            await PushBlocksAsync(vm.VmId, disk, changedChunks, cipher, blockstoreAddr, state.Version + 1, ct);
         }
 
         // Step 6: Update state
@@ -455,6 +464,9 @@ public class LazysyncDaemon : BackgroundService
             state.Chunks[offset] = cid;
         foreach (var offset in zeroedChunks)
             state.Chunks.Remove(offset);
+        state.Prints = prints;
+        state.LockedFor = lockedFor;
+        state.Readers = readers;
         state.Version++;
         state.TotalBytes = totalBytes;
         state.LastSyncAt = DateTime.UtcNow;
@@ -565,7 +577,7 @@ public class LazysyncDaemon : BackgroundService
     {
         Task<ManifestReceipt?> Report() => _orchestratorClient.RegisterManifestAsync(
             vmId, rootCid, state.Version, changedCids, state.Chunks.Count, BlockSizeKb,
-            state.TotalBytes, isSeeding, replicationFactor, state.Chunks, ct);
+            state.TotalBytes, isSeeding, replicationFactor, state.Chunks, state.Readers, ct);
 
         var receipt = await Report();
         if (receipt?.Version > state.Version)
@@ -584,13 +596,17 @@ public class LazysyncDaemon : BackgroundService
     // Chunk scan + CID computation
     // ═══════════════════════════════════════════════════════════════════════
 
+    /// <param name="cipher">Null: the blocks are sent as they are.</param>
+    /// <param name="prints">Filled with the fingerprint of each block's content, if it is encrypted.</param>
     /// <returns>
     /// Changed: blocks with new content. Zeroed: blocks that had content at the last sync and
     /// are all zeros now. A block that is not in the list is zeros on a rebuilt disk, so these
     /// must leave it, or a rebuild would bring their old content back.
     /// </returns>
     internal static async Task<(List<(long Offset, string Cid)> Changed, List<long> Zeroed, long TotalBytes)>
-        ScanChunksAsync(FrozenDisk disk, LazysyncState state, HashSet<string> lost, CancellationToken ct)
+        ScanChunksAsync(
+            FrozenDisk disk, LazysyncState state, HashSet<string> lost, CopyCipher? cipher,
+            Dictionary<long, string> prints, CancellationToken ct)
     {
         var changed = new List<(long Offset, string Cid)>();
         var zeroed = new List<long>();
@@ -616,12 +632,22 @@ public class LazysyncDaemon : BackgroundService
             }
 
             totalBytes += read;
-            var cid = ComputeCidV1(buf.AsSpan(0, read));
 
-            // Only include if the CID actually changed (content-addressed dedup), or if the
-            // block store lost the block.
-            if (!state.Chunks.TryGetValue(offset, out var existing) || existing != cid || lost.Contains(cid))
-                changed.Add((offset, cid));
+            // Only include if the content actually changed, or if the block store lost the block.
+            var print = ComputeCidV1(buf.AsSpan(0, read));
+            state.Chunks.TryGetValue(offset, out var existing);
+            if (cipher == null)
+            {
+                if (existing != print || lost.Contains(print)) changed.Add((offset, print));
+            }
+            else
+            {
+                // The name of an encrypted block doesn't say what is in it, and it may have been
+                // encrypted with an earlier key. So the content is recognized by its own print.
+                prints[offset] = print;
+                if (existing == null || lost.Contains(existing) || state.Prints.GetValueOrDefault(offset) != print)
+                    changed.Add((offset, ComputeCidV1(cipher.Encrypt(buf.AsSpan(0, read)))));
+            }
 
             offset += read;
         }
@@ -689,6 +715,7 @@ public class LazysyncDaemon : BackgroundService
         string vmId, 
         FrozenDisk disk,
         List<(long Offset, string Cid)> changedChunks,
+        CopyCipher? cipher,
         string blockstoreAddr, 
         int manifestVersion, 
         CancellationToken ct)
@@ -700,7 +727,7 @@ public class LazysyncDaemon : BackgroundService
             var read = (int)Math.Min(BlockSizeBytes, disk.Length - offset);
             await disk.ReadAsync(offset, buf.AsMemory(0, read), ct);
 
-            var content = new ByteArrayContent(buf, 0, read);
+            var content = cipher == null ? new ByteArrayContent(buf, 0, read) : new ByteArrayContent(cipher.Encrypt(buf.AsSpan(0, read)));
             content.Headers.ContentType =
                 new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
 
@@ -763,8 +790,7 @@ public class LazysyncDaemon : BackgroundService
     {
         var path = StatePath(vmId);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path,
-            JsonSerializer.Serialize(state, JsonOptions.Wire));
+        await state.SaveAsync(path);
     }
 
     private string StatePath(string vmId) =>
@@ -788,6 +814,19 @@ public class LazysyncState
 
     /// <summary>Chunk map: virtual disk offset (bytes) → CIDv1 string.</summary>
     public Dictionary<long, string> Chunks { get; set; } = new();
+
+    /// <summary>
+    /// Virtual disk offset → fingerprint of the content there, for encrypted blocks. It stays on
+    /// this node: with it, a store could tell which known files a VM has.
+    /// </summary>
+    public Dictionary<long, string> Prints { get; set; } = new();
+
+    /// <summary>Who can open the blocks (<see cref="CopyKeys.NameOf"/>), null if they aren't encrypted.</summary>
+    public string? LockedFor { get; set; }
+
+    public CopyReaders Readers { get; set; }
+
+    public Task SaveAsync(string path) => File.WriteAllTextAsync(path, JsonSerializer.Serialize(this, JsonOptions.Wire));
 
     /// <summary>When the last successful sync completed.</summary>
     public DateTime LastSyncAt { get; set; } = DateTime.MinValue;
