@@ -57,6 +57,7 @@ public class NodeController : ControllerBase
     /// <summary>
     /// Get current resource snapshot (quick)
     /// </summary>
+    [AllowCallers(AgentCaller.Local | AgentCaller.Dashboard)]
     [HttpGet("snapshot")]
     public async Task<ActionResult<ResourceSnapshot>> GetSnapshot(CancellationToken ct)
     {
@@ -153,6 +154,7 @@ public class NodeController : ControllerBase
     }
 
 
+    [AllowCallers(AgentCaller.Local | AgentCaller.Dashboard)]
     [HttpGet("allocation")]
     public IActionResult GetAllocation()
     {
