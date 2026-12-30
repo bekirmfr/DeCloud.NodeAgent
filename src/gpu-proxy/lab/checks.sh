@@ -82,6 +82,8 @@ customers() { # way, server options... Two customers with 1000 MB each, of which
   serve "$@"
   # Like a node does for a new VM: the keys come while the program runs.
   printf '%s customer-a 1048576000 0\n%s customer-b 1048576000 0\n' "$a" "$b" >>"$W/tokens"
+  # Only a program that waits for a connection can miss the signal, so let it finish the one above.
+  sleep 1
   kill -HUP "$SERVER"
   echo; echo "== $way"
   timeout 240 "${GUEST[@]}" "$W/customers" "$a" "$b" "$usable" 2>"$W/err" | tee "$W/$way.txt"
