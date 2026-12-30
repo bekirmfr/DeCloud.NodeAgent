@@ -78,8 +78,11 @@ shared() { # way, server options...
 customers() { # way, server options... Two customers with 1000 MB each, of which the program keeps 400.
   local way=$1 usable=$2; shift 2
   local a b; a=$(new_key); b=$(new_key)
-  (umask 077; printf '%s customer-a 1048576000 0\n%s customer-b 1048576000 0\n' "$a" "$b" >"$W/tokens")
+  (umask 077; : >"$W/tokens")
   serve "$@"
+  # Like a node does for a new VM: the keys come while the program runs.
+  printf '%s customer-a 1048576000 0\n%s customer-b 1048576000 0\n' "$a" "$b" >>"$W/tokens"
+  kill -HUP "$SERVER"
   echo; echo "== $way"
   timeout 240 "${GUEST[@]}" "$W/customers" "$a" "$b" "$usable" 2>"$W/err" | tee "$W/$way.txt"
   local rc=${PIPESTATUS[0]}

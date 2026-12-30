@@ -290,6 +290,7 @@ static const char *g_token_file = "/var/lib/decloud/gpu-proxy-tokens";
 static void load_tokens(void)
 {
     pthread_mutex_lock(&g_token_lock);
+    g_reload_tokens = 0;   /* under the lock: whoever sees 0 here then waits for the new list */
     memset(g_tokens, 0, sizeof(g_tokens));
 
     FILE *f = fopen(g_token_file, "r");
@@ -2504,7 +2505,8 @@ static void *connection_handler(void *arg)
             break;
         }
 
-        if (hdr.payload_len > GPU_PROXY_MAX_PAYLOAD) {
+        /* Before login only a login may come, so set aside no more memory than that needs. */
+        if (hdr.payload_len > (ctx->logged_in ? GPU_PROXY_MAX_PAYLOAD : sizeof(GpuHelloRequest))) {
             LOG_ERR("CID %u: payload too large (%u bytes)", cid, hdr.payload_len);
             break;
         }
@@ -2798,7 +2800,11 @@ static void dispatch_connection(ConnectionCtx *ctx)
 
     /* AUTO or FORK -> isolate this connection in its own process. */
     fflush(NULL);                 /* flush stdio so buffers aren't duplicated */
+    /* The other listener may be reloading the tokens. The worker must not inherit
+     * a half-read list, nor a lock that nobody in it will ever release. */
+    pthread_mutex_lock(&g_token_lock);
     pid_t pid = fork();
+    pthread_mutex_unlock(&g_token_lock);
     if (pid < 0) {
         /* Refuse rather than silently fall back to a shared context: the
          * supervisor holds no CUDA context to fall back to, and under-isolating
@@ -2838,13 +2844,12 @@ static void dispatch_connection(ConnectionCtx *ctx)
     free(ctx);
 }
 
-/* Check and reload tokens if signaled — call from accept loops */
+/* Check and reload tokens if signaled. Call from the accept loops after accept()
+ * too: a signal doesn't end a waiting accept(), and the next connection is often
+ * the very VM whose token was just added. */
 static void maybe_reload_tokens(void)
 {
-    if (g_reload_tokens) {
-        g_reload_tokens = 0;
-        load_tokens();
-    }
+    if (g_reload_tokens) load_tokens();
 }
 
 static void usage(const char *prog)
@@ -2940,6 +2945,7 @@ static void *tcp_listener_thread(void *arg)
         ctx->peer_cid = 0;  /* No CID for TCP — identified by token */
         ctx->is_tcp = 1;
 
+        maybe_reload_tokens();
         dispatch_connection(ctx);
     }
 
@@ -3140,6 +3146,7 @@ int main(int argc, char **argv)
         ctx->peer_cid = peer.svm_cid;
         ctx->is_tcp = 0;
 
+        maybe_reload_tokens();
         dispatch_connection(ctx);
     }
 
