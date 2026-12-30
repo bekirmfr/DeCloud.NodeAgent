@@ -94,6 +94,7 @@ builder.Services.AddHttpClient<OrchestratorClient>()
 // Not through TimeBySizeHandler, which holds whole answers in memory.
 builder.Services.AddHttpClient<NetworkSpeedTest>(client => client.Timeout = Timeout.InfiniteTimeSpan);
 builder.Services.AddHttpClient<ProcessorTest>(client => client.Timeout = Timeout.InfiniteTimeSpan);
+builder.Services.AddHttpClient<InternetCheck>();
 
 // HttpClient for VM proxy (used by InternalProxyController and GenericProxyController)
 // Both controllers share this named HttpClient for proxying to VMs
@@ -127,7 +128,6 @@ builder.Services.AddSingleton<INodeStateService, NodeStateService>();
 builder.Services.AddSingleton<ICommandExecutor, CommandExecutor>();
 builder.Services.AddSingleton<INatRuleManager, NatRuleManager>();
 builder.Services.AddSingleton<IResourceDiscoveryService, ResourceDiscoveryService>();
-builder.Services.AddSingleton<ICpuBenchmarkService, CpuBenchmarkService>();
 builder.Services.AddSingleton<IImageManager>(sp =>
     sp.GetRequiredService<ImageManager>());
 builder.Services.AddSingleton<IOrchestratorClient>(sp =>
@@ -412,6 +412,8 @@ await nodeMetadata.InitializeAsync();
 
 var orchestratorClient = app.Services.GetRequiredService<IOrchestratorClient>();
 await orchestratorClient.InitializeAsync();
+// In the background: `decloud` commands and VMs need this node's API, whether the orchestrator answers or not.
+_ = orchestratorClient.FetchStateAsync(app.Lifetime.ApplicationStopping);
 
 // =====================================================
 // Startup Checks

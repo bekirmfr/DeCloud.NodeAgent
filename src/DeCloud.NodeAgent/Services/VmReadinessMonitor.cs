@@ -497,7 +497,8 @@ public class VmReadinessMonitor : BackgroundService
         switch (service.CheckType)
         {
             case CheckType.CloudInitDone:
-                path = "/bin/bash";
+                // Not bash: Alpine comes without it.
+                path = "/bin/sh";
                 args = new[] { "-c", "test -f /var/lib/cloud/instance/boot-finished" };
                 break;
 

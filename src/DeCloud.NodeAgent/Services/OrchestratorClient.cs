@@ -31,6 +31,7 @@ public class OrchestratorClientOptions
 public partial class OrchestratorClient : IOrchestratorClient
 {
     private const string PendingAuthFile = "/etc/decloud/pending-auth";
+    /// <summary>Only for the orchestrator: every request carries this node's login key.</summary>
     private readonly HttpClient _httpClient;
     private readonly ILogger<OrchestratorClient> _logger;
     private readonly IResourceDiscoveryService _resourceDiscovery;
@@ -38,6 +39,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     private readonly DeCloud.NodeAgent.Security.AgentTls _agentTls;
     private readonly NetworkSpeedTest _networkSpeedTest;
     private readonly ProcessorTest _processorTest;
+    private readonly InternetCheck _internetCheck;
     private readonly IVmManager _vmManager;
     private readonly IObligationStateService _obligationState;
     private readonly ISystemVmService _systemVmService;
@@ -58,14 +60,6 @@ public partial class OrchestratorClient : IOrchestratorClient
     private readonly CommandQueue _pendingCommands;
 
     private static readonly TimeSpan OrchestratorTimeout = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan InternetCheckTimeout = TimeSpan.FromSeconds(10);
-    private static readonly string[] PublicIpServices = new[]
-    {
-        "https://api.ipify.org",
-        "https://icanhazip.com",
-        "https://ifconfig.me/ip"
-    };
-
 
     public string? NodeId => _nodeId;
     public string? WalletAddress => _walletAddress;
@@ -91,10 +85,12 @@ public partial class OrchestratorClient : IOrchestratorClient
         DeCloud.NodeAgent.Security.AgentTls agentTls,
         NetworkSpeedTest networkSpeedTest,
         ProcessorTest processorTest,
+        InternetCheck internetCheck,
         ILogger<OrchestratorClient> logger)
     {
         _networkSpeedTest = networkSpeedTest;
         _processorTest = processorTest;
+        _internetCheck = internetCheck;
         _agentTls = agentTls;
         _httpClient = httpClient;
         _logger = logger;
@@ -119,34 +115,37 @@ public partial class OrchestratorClient : IOrchestratorClient
         _nodeId = _nodeMetadata.NodeId;
 
         await LoadCredentialsAsync();
+    }
 
-        var isInternetReachable = await IsInternetReachableAsync(ct);
+    public async Task FetchStateAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            await FetchAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not get this node's state from the orchestrator; what is on disk counts");
+        }
+    }
+
+    private async Task FetchAsync(CancellationToken ct)
+    {
+        var isInternetReachable = await _internetCheck.IsReachableAsync(ct);
         _nodeState.SetInternetReachable(isInternetReachable);
 
         var isOrchestratorReachable = await IsOrchestratorReachableAsync(ct);
         _nodeState.SetOrchestratorReachable(isOrchestratorReachable);
 
-        // Pre-fetch performance evaluation, scheduling config, and the
-        // orchestrator's stored allocation. All three follow the same
-        // pattern: the orchestrator is authoritative, the local cache file
-        // is a fallback used only when the orchestrator is unreachable at
-        // startup. Fetching allocation here re-hydrates state that may have
-        // been wiped by 'decloud update' or backup restore — without
-        // requiring the operator to re-run 'decloud allocate' after every
-        // update.
-        //
-        // Each call is independent and non-fatal: failure logs a warning
-        // and falls through to whatever NodeMetadataService loaded from
-        // disk during its own InitializeAsync. NodeMetadataService runs
-        // first in DI startup, so the cache is already loaded by the time
-        // we get here — a successful orchestrator fetch overrides the
-        // cache values; a failed fetch leaves them intact.
+        // The orchestrator is authoritative; what is on disk is only a fallback. This also brings back
+        // what 'decloud update' or a restored backup wiped. Each call logs its own failure.
         await GetPerformanceEvaluationAsync(ct);
         await GetSchedulingConfigAsync(ct);
         await GetAllocationAsync(ct);
 
         _logger.LogInformation(
-            "OrchestratorClient initialized — wallet: {Wallet}, internet: {Internet}, " +
+            "State fetched from the orchestrator — wallet: {Wallet}, internet: {Internet}, " +
             "orchestrator: {Orchestrator}",
             _walletAddress, isInternetReachable, isOrchestratorReachable);
     }
@@ -881,7 +880,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
 
                     _logger.LogInformation(
                         "✓ Node registered: {NodeId}. " +
-                        "Run 'decloud evaluate' to benchmark and receive obligations.",
+                        "Run 'decloud evaluate' to be measured and receive obligations.",
                         _nodeId);
 
                     return RegistrationResult.Success(_nodeId, _apiKey);
@@ -1016,7 +1015,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         }
         catch (Exception ex)
         {
-            var internetReachable = await IsInternetReachableAsync(ct);
+            var internetReachable = await _internetCheck.IsReachableAsync(ct);
             _nodeState.SetInternetReachable(internetReachable);
 
             var orchestaratorReachable =  await IsOrchestratorReachableAsync(ct);
@@ -1586,65 +1585,5 @@ REGISTERED_AT={DateTime.UtcNow:O}";
                 "Unexpected error during orchestrator health check");
             return false;
         }
-    }
-
-    /// <summary>
-    /// Check if the node has internet connectivity by querying public IP services.
-    /// Tries multiple services with failover for reliability.
-    /// </summary>
-    public async Task<bool> IsInternetReachableAsync(CancellationToken ct = default)
-    {
-        foreach (var service in PublicIpServices)
-        {
-            try
-            {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(InternetCheckTimeout);
-
-                var response = await _httpClient.GetAsync(service, cts.Token);
-
-                if (response.IsSuccessStatusCode)
-                {
-                    var ip = (await response.Content.ReadAsStringAsync(cts.Token)).Trim();
-
-                    if (!string.IsNullOrWhiteSpace(ip) && IsValidIp(ip))
-                    {
-                        _logger.LogDebug(
-                            "Internet connectivity confirmed via {Service}, public IP: {Ip}",
-                            service, ip);
-                        return true;
-                    }
-                }
-            }
-            catch (HttpRequestException ex)
-            {
-                _logger.LogDebug(
-                    ex,
-                    "Failed to reach {Service}, trying next service",
-                    service);
-            }
-            catch (TaskCanceledException ex)
-            {
-                _logger.LogDebug(
-                    ex,
-                    "Timeout checking {Service}, trying next service",
-                    service);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(
-                    ex,
-                    "Unexpected error checking {Service}",
-                    service);
-            }
-        }
-
-        _logger.LogWarning("No internet connectivity - all public IP services unreachable");
-        return false;
-    }
-
-    private static bool IsValidIp(string ip)
-    {
-        return IPAddress.TryParse(ip, out _);
     }
 }

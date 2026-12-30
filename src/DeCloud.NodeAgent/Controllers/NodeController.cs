@@ -36,8 +36,8 @@ public class NodeController : ControllerBase
 
     /// <summary>
     /// Get full node resource inventory
-    /// Pass ?cached=true to return the cached inventory without running
-    /// a fresh CPU benchmark. Returns 404 if the cache is empty (agent
+    /// Pass ?cached=true to return the cached inventory without looking
+    /// at the hardware again. Returns 404 if the cache is empty (agent
     /// just started, first heartbeat hasn't run yet).
     /// </summary>
     [HttpGet("resources")]

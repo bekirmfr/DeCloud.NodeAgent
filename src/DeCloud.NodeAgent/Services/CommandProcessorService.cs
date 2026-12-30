@@ -993,9 +993,9 @@ public class CommandProcessorService : BackgroundService
 
     private async Task<bool> HandleBenchmarkAsync(CancellationToken ct)
     {
-        _logger.LogInformation("Running benchmark...");
+        _logger.LogInformation("Looking at this machine's hardware again...");
         var resources = await _resourceDiscovery.DiscoverAllAsync(ct);
-        _logger.LogInformation("Benchmark complete");
+        _logger.LogInformation("Hardware inventory renewed");
         return true;
     }
 

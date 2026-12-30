@@ -10,7 +10,7 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 /// <summary>
 /// Reports configured hardware (Sim:CpuCores, Sim:MemoryGb, ...) instead of probing
 /// the machine. KVM is reported available, the node is reported directly reachable
-/// on its configured public IP (Node:PublicIp), and nothing runs a benchmark.
+/// on its configured public IP (Node:PublicIp).
 ///
 /// The snapshot follows the real ResourceDiscoveryService.GetCurrentSnapshotAsync:
 /// compute points come from the orchestrator's performance evaluation, allocations
@@ -75,7 +75,7 @@ public sealed class SimulatedResourceDiscovery : IResourceDiscoveryService
         Flags = new List<string> { "vmx" },
         SupportsVirtualization = true,
         AvailableVCpus = _sim.CpuCores,
-        BenchmarkScore = _sim.BenchmarkScore,
+        BenchmarkScore = 0, // the orchestrator measures it
     };
 
     private MemoryInfo Memory()
@@ -125,7 +125,7 @@ public sealed class SimulatedResourceDiscovery : IResourceDiscoveryService
         };
     }
 
-    public Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default, bool runBenchmark = true) => Task.FromResult(Cpu());
+    public Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default) => Task.FromResult(Cpu());
     public Task<MemoryInfo> GetMemoryInfoAsync(CancellationToken ct = default) => Task.FromResult(Memory());
     public Task<List<StorageInfo>> GetStorageInfoAsync(CancellationToken ct = default) => Task.FromResult(Storage());
     public long GetFreeDiskBytes(string path) => Storage().Sum(s => s.AvailableBytes);

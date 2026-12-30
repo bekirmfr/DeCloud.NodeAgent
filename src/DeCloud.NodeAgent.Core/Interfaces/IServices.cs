@@ -36,7 +36,7 @@ public interface IResourceDiscoveryService
 {
     Task<HardwareInventory?> GetInventoryCachedAsync(CancellationToken ct = default);
     Task<HardwareInventory> DiscoverAllAsync(CancellationToken ct = default);
-    Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default, bool runBenchmark = true);
+    Task<CpuInfo> GetCpuInfoAsync(CancellationToken ct = default);
     Task<MemoryInfo> GetMemoryInfoAsync(CancellationToken ct = default);
     Task<List<StorageInfo>> GetStorageInfoAsync(CancellationToken ct = default);
     /// <summary>Free bytes on the disk that holds <paramref name="path"/>.</summary>
@@ -259,7 +259,13 @@ public record ManifestReceipt(int Version, int? ConfirmedVersion);
 /// </summary>
 public interface IOrchestratorClient
 {
+    /// <summary>Reads who this node is and its login, from this machine only.</summary>
     Task InitializeAsync(CancellationToken ct = default);
+    /// <summary>
+    /// Gets the evaluation, scheduling settings and allocation that the orchestrator holds. Takes
+    /// minutes when it doesn't answer, so nothing may wait for it: until then, what is on disk counts.
+    /// </summary>
+    Task FetchStateAsync(CancellationToken ct = default);
     string? NodeId { get; }
 
     string? WalletAddress { get; }
@@ -313,7 +319,7 @@ public interface IOrchestratorClient
     /// </summary>
     /// <remarks>
     /// Returns orchestrator's evaluation of this node including:
-    /// - Benchmark scores (raw and capped)
+    /// - The processor's score, as the orchestrator measured it
     /// - Points per core calculation
     /// - Eligible tiers and their capabilities
     /// - Highest eligible tier
@@ -347,7 +353,7 @@ public interface IOrchestratorClient
     Task<NodeAllocateResponse?> GetAllocationAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Evaluate node: benchmark, receive obligations, persist all state.
+    /// Evaluate node: let the orchestrator measure it, receive obligations, persist all state.
     /// Primary lifecycle step between register and login.
     /// Endpoint: POST /api/nodes/me/evaluate
     /// </summary>

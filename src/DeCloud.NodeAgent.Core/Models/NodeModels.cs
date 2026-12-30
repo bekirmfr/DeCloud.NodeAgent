@@ -21,12 +21,14 @@ public record EvaluateNodeResponse(
     List<ObligationDescriptorDto>? Obligations = null
 )
 {
-    /// <summary>What the orchestrator measured just before this evaluation, or why it has no result.</summary>
+    /// <summary>What the orchestrator measured just before this evaluation, or why the network has no result.</summary>
     public NetworkSpeed? NetworkSpeed { get; init; }
     public string? NetworkTestProblem { get; init; }
     public ProcessorSpeed? ProcessorSpeed { get; init; }
-    public string? ProcessorTestProblem { get; init; }
 }
+
+/// <summary>The node was not evaluated and keeps its earlier score. The message is for its owner.</summary>
+public class EvaluationFailedException(string message) : Exception(message);
 
 /// <summary>Speed of the line between this node and the orchestrator, measured there.</summary>
 public record NetworkSpeed(long DownloadBitsPerSecond, long UploadBitsPerSecond, DateTime MeasuredAt);

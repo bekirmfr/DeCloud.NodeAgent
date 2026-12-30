@@ -92,7 +92,7 @@ class NodeAgentClient(BaseClient):
         return await self.get("/api/node/snapshot") or {}
 
     async def node_resources(self) -> dict[str, Any]:
-        """Full HardwareInventory (CPU benchmark, GPU detail, IOMMU, runtimes)."""
+        """Full HardwareInventory (CPU, GPU detail, IOMMU, runtimes)."""
         return await self.get("/api/node/resources") or {}
 
     async def node_gpu(self) -> Any:
