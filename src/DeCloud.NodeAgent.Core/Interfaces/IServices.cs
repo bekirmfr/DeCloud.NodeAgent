@@ -398,7 +398,8 @@ public interface IOrchestratorClient
         long totalBytes,
         bool isSeeding = false,
         int replicationFactor = 3,
-         Dictionary<long, string>? chunkMap = null,
+        Dictionary<long, string>? chunkMap = null,
+        CopyReaders readers = CopyReaders.Holders,
         CancellationToken ct = default);
 
     /// <summary>

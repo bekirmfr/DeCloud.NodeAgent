@@ -1117,7 +1117,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             AgentTlsCertificate: _agentTls.CertificateBase64,
             SystemVmUpdatesWaiting: await _systemVmService.GetUpdatesWaitingAsync(ct),
             CanChangeVmSize: true,
-            CanConnectVms: true
+            CanConnectVms: true,
+            CanOpenCopies: true
         );
     }
 
@@ -1420,6 +1421,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         bool isSeeding = false,
         int replicationFactor = 3,
         Dictionary<long, string>? chunkMap = null,
+        CopyReaders readers = CopyReaders.Holders,
         CancellationToken ct = default)
     {
         if (!_nodeState.IsAuthenticated) return null;
@@ -1439,7 +1441,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
                 TotalBytes = totalBytes,
                 IsSeeding = isSeeding,
                 ReplicationFactor = replicationFactor,
-                ChunkMap = chunkMap
+                ChunkMap = chunkMap,
+                Readers = readers
             };
 
             var response = await _httpClient.PostAsJsonAsync(

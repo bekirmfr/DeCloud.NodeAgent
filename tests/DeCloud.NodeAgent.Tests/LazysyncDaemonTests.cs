@@ -7,6 +7,7 @@ using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.NodeAgent.Services;
+using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -342,9 +343,9 @@ public class LazysyncDaemonTests
             .Setup(o => o.RegisterManifestAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<List<string>>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<long>(), It.IsAny<bool>(), It.IsAny<int>(),
-                It.IsAny<Dictionary<long, string>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Dictionary<long, string>?>(), It.IsAny<CopyReaders>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string _, string _, int version, List<string> _, int _, int _, long _, bool _, int _,
-                Dictionary<long, string>? _, CancellationToken _) =>
+                Dictionary<long, string>? _, CopyReaders _, CancellationToken _) =>
             {
                 _reported.Add(version);
                 if (holds() is not { } held) return null;

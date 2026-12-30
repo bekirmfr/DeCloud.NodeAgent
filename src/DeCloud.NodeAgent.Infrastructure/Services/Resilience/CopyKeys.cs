@@ -24,7 +24,7 @@ public sealed class CopyKeys(IOrchestratorClient orchestrator)
     /// <param name="LockedFor">
     /// Changes with those who can open the copies. Blocks from before then have to be replaced.
     /// </param>
-    public sealed record Current(CopyCipher? Cipher, string? LockedFor);
+    public sealed record Current(CopyCipher? Cipher, string? LockedFor, CopyReaders Readers);
 
     private sealed record KeyFile(byte[] Key, LockedCopyKey Locked, CopyLocks LockedFor, bool MayBeKnown);
 
@@ -43,7 +43,7 @@ public sealed class CopyKeys(IOrchestratorClient orchestrator)
         try { wanted = await orchestrator.GetCopyLocksAsync(vmId, ct); }
         catch (Exception) when (file != null && !ct.IsCancellationRequested) { wanted = file.LockedFor; }
         wanted ??= file?.LockedFor; // once encrypted, always encrypted
-        if (wanted == null) return new(null, null);
+        if (wanted == null) return new(null, null, CopyReaders.Holders);
 
         if (file == null || NameOf(file.LockedFor) != NameOf(wanted) || file.MayBeKnown && !moving)
         {
@@ -59,7 +59,8 @@ public sealed class CopyKeys(IOrchestratorClient orchestrator)
             file = file with { MayBeKnown = true };
             await SaveAsync(path, file, ct);
         }
-        return new(new CopyCipher(file.Key, file.Locked), NameOf(wanted));
+        return new(new CopyCipher(file.Key, file.Locked), NameOf(wanted),
+            file.Locked.Owner == null ? CopyReaders.Orchestrator : CopyReaders.OrchestratorAndOwner);
     }
 
     public static string NameOf(CopyLocks locks) =>

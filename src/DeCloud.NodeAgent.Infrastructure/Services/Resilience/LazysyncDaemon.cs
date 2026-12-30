@@ -3,6 +3,7 @@ using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
+using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
 using Microsoft.Extensions.Hosting;
@@ -434,7 +435,7 @@ public class LazysyncDaemon : BackgroundService
         long totalBytes;
         var isSeeding = state.Version == 0;
         var prints = new Dictionary<long, string>();
-        var (cipher, lockedFor) = await _copyKeys.ForAsync(vm.VmId, Path.GetDirectoryName(diskPath)!, _moving.Contains(vm.VmId), ct);
+        var (cipher, lockedFor, readers) = await _copyKeys.ForAsync(vm.VmId, Path.GetDirectoryName(diskPath)!, _moving.Contains(vm.VmId), ct);
         using var _ = cipher;
         if (state.LockedFor != lockedFor) state.Prints.Clear(); // then every block counts as changed
 
@@ -465,6 +466,7 @@ public class LazysyncDaemon : BackgroundService
             state.Chunks.Remove(offset);
         state.Prints = prints;
         state.LockedFor = lockedFor;
+        state.Readers = readers;
         state.Version++;
         state.TotalBytes = totalBytes;
         state.LastSyncAt = DateTime.UtcNow;
@@ -575,7 +577,7 @@ public class LazysyncDaemon : BackgroundService
     {
         Task<ManifestReceipt?> Report() => _orchestratorClient.RegisterManifestAsync(
             vmId, rootCid, state.Version, changedCids, state.Chunks.Count, BlockSizeKb,
-            state.TotalBytes, isSeeding, replicationFactor, state.Chunks, ct);
+            state.TotalBytes, isSeeding, replicationFactor, state.Chunks, state.Readers, ct);
 
         var receipt = await Report();
         if (receipt?.Version > state.Version)
@@ -821,6 +823,8 @@ public class LazysyncState
 
     /// <summary>Who can open the blocks (<see cref="CopyKeys.NameOf"/>), null if they aren't encrypted.</summary>
     public string? LockedFor { get; set; }
+
+    public CopyReaders Readers { get; set; }
 
     public Task SaveAsync(string path) => File.WriteAllTextAsync(path, JsonSerializer.Serialize(this, JsonOptions.Wire));
 

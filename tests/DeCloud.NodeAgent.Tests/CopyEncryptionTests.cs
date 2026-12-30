@@ -51,6 +51,21 @@ public sealed class CopyEncryptionTests : IDisposable
         Assert.Equal(content, CopyCipher.Decrypt(block, CopyKeyLock.Open(locks.Owner!, _owner, "vm")));
     }
 
+    [Fact]
+    public async Task Readers_AreThoseWithALock()
+    {
+        Assert.Equal(CopyReaders.OrchestratorAndOwner, (await KeyAsync()).Readers);
+        _locks = _locks! with { Owner = null };
+        Assert.Equal(CopyReaders.Orchestrator, (await KeyAsync()).Readers);
+    }
+
+    [Fact]
+    public async Task Readers_AreAllHolders_WhileNothingIsEncrypted()
+    {
+        _locks = null;
+        Assert.Equal(CopyReaders.Holders, (await KeyAsync()).Readers);
+    }
+
     /// <summary>A node must not get another VM's key by calling the lock one of its own VM.</summary>
     [Fact]
     public async Task Lock_OpensForItsReceiverAndVmOnly()
