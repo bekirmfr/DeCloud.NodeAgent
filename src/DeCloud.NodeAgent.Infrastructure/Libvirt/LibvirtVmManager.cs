@@ -2778,12 +2778,26 @@ public class LibvirtVmManager : IVmManager
 
 
     /// <summary>
+    /// The guest's stand-ins for NVIDIA's libraries, in the order that programs must find them:
+    /// the shim wins cudaOccupancy* over the stubs (Bug 17b), which have what it lacks. The two
+    /// for cuBLAS are here because a program that ships NVIDIA's own loads it from its folder
+    /// otherwise, and that one crashes: it uses functions of the driver that can't be relayed.
+    /// </summary>
+    private const string GuestCudaLibraries =
+        "/usr/local/lib/libdecloud_cuda_shim.so:/usr/local/lib/libcuda_pytorch_stubs.so:" +
+        "/usr/local/lib/libcublas_stub.so:/usr/local/lib/libcublasLt_stub.so";
+
+    /// <summary>Ollama ships a build for CUDA 12 and one for 13. The stand-ins are for 12.</summary>
+    private const string OllamaCudaVersion = "OLLAMA_LLM_LIBRARY=cuda_v12";
+
+    /// <summary>
     /// Inject GPU proxy CUDA shim into cloud-init for VMs with GpuMode.Proxied.
     ///
     /// Adds:
     ///   1. /etc/profile.d/gpu-proxy.sh — sets LD_PRELOAD and transport env vars for login shells
     ///   2. /etc/decloud/gpu-proxy.env  — same config for non-login processes (0644, read by shim constructors)
-    ///   3. runcmd to mount 9p share from host and install the shim .so into /usr/local/lib/
+    ///   3. A drop-in that gives those variables to Ollama's service, when there is one
+    ///   4. runcmd to mount 9p share from host and install the shim .so into /usr/local/lib/
     ///
     /// Transport selection:
     ///   - Bare metal (vsockCid set): shim tries vsock first, TCP fallback available
@@ -2794,7 +2808,7 @@ public class LibvirtVmManager : IVmManager
     /// GLIBC compatibility is verified before installation to prevent bricking
     /// the VM if host and guest libc versions diverge.
     /// </summary>
-    private static string EnsureGpuProxyShim(string cloudInitYaml, uint? vsockCid, string? gpuProxyToken, Dictionary<string, string>? gpuEnvVars = null)
+    internal static string EnsureGpuProxyShim(string cloudInitYaml, uint? vsockCid, string? gpuProxyToken, Dictionary<string, string>? gpuEnvVars = null)
     {
         // Guard: don't inject twice
         if (cloudInitYaml.Contains("gpu-proxy.sh"))
@@ -2825,11 +2839,9 @@ public class LibvirtVmManager : IVmManager
             profileVars.AppendLine("      export DECLOUD_GPU_PROXY_CID=2");
         if (hasTcp)
             profileVars.AppendLine("      export DECLOUD_GPU_PROXY_HOST=192.168.122.1");
-        // Main shim must come FIRST — wins cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags.
-        // Stubs second — supply only symbols the main shim does not export.
-        // Safe for all workloads: stubs are no-ops for Ollama/ggml.
         profileVars.AppendLine("      if [ -f /usr/local/lib/libdecloud_cuda_shim.so ]; then");
-        profileVars.AppendLine("        export LD_PRELOAD=/usr/local/lib/libdecloud_cuda_shim.so:/usr/local/lib/libcuda_pytorch_stubs.so");
+        profileVars.AppendLine($"        export LD_PRELOAD={GuestCudaLibraries}");
+        profileVars.AppendLine($"        export {OllamaCudaVersion}");
         profileVars.AppendLine("      fi");
         // Source the token from the protected env file (only for the current user's session)
         if (hasTcp)
@@ -2847,9 +2859,8 @@ public class LibvirtVmManager : IVmManager
             envFileVars.AppendLine("      DECLOUD_GPU_PROXY_HOST=192.168.122.1");
             envFileVars.AppendLine($"      DECLOUD_GPU_PROXY_TOKEN={gpuProxyToken}");
         }
-        // Main shim first — must win cudaOccupancy symbol resolution (Bug 17b).
-        // Stubs second — supply cudaMallocAsync etc. that our shim does not export.
-        envFileVars.AppendLine("      LD_PRELOAD=/usr/local/lib/libdecloud_cuda_shim.so:/usr/local/lib/libcuda_pytorch_stubs.so");
+        envFileVars.AppendLine($"      LD_PRELOAD={GuestCudaLibraries}");
+        envFileVars.AppendLine($"      {OllamaCudaVersion}");
 
         // Application-specific env vars — read by shim constructor via config file.
         // Each template provides its own set (e.g., GGML_* for Ollama, CUDA_* for PyTorch).
@@ -2878,7 +2889,16 @@ public class LibvirtVmManager : IVmManager
   - path: /etc/decloud/gpu-proxy.env
     permissions: '0644'
     content: |
-{envFileVars}";
+{envFileVars}
+  # GPU proxy: Ollama's service, which its installer may add at any time. Services don't read
+  # /etc/profile.d, and without these variables Ollama runs on the processor and says nothing.
+  # Only this service gets them: a fault in the libraries must not reach sshd.
+  - path: /etc/systemd/system/ollama.service.d/gpu-proxy.conf
+    permissions: '0644'
+    content: |
+      [Service]
+      EnvironmentFile=-/etc/decloud/gpu-proxy.env
+";
 
         var writeFilesIndex = result.IndexOf("\nwrite_files:", StringComparison.Ordinal);
         if (writeFilesIndex >= 0)
@@ -3014,29 +3034,6 @@ public class LibvirtVmManager : IVmManager
         echo ""DeCloud GPU proxy: installed $lib in $runner_dir""
       done
     done
-  - |
-    # Ollama's systemd service doesn't source /etc/profile.d/ or inherit shell
-    # LD_PRELOAD, so its runner subprocesses never load our CUDA shims — causing
-    # garbled output (flash-attention kernels bypass the GPU proxy entirely).
-    # Create a systemd drop-in that injects LD_PRELOAD and GPU env vars into
-    # the Ollama service environment.
-    if systemctl list-unit-files ollama.service >/dev/null 2>&1; then
-      mkdir -p /etc/systemd/system/ollama.service.d
-      {
-        echo '[Service]'
-        echo 'Environment=""LD_PRELOAD=/usr/local/lib/libdecloud_cuda_shim.so:/usr/local/lib/libcuda_pytorch_stubs.so""'
-        # Source GPU env vars from the config file (transport, token, app-specific)
-        if [ -f /etc/decloud/gpu-proxy.env ]; then
-          grep -v '^\s*#' /etc/decloud/gpu-proxy.env | grep -v '^\s*$' | grep -v '^LD_PRELOAD=' | while IFS='=' read -r key val; do
-            key=$(echo ""$key"" | xargs)
-            val=$(echo ""$val"" | xargs)
-            [ -n ""$key"" ] && echo ""Environment=\""${key}=${val}\""""
-          done
-        fi
-      } > /etc/systemd/system/ollama.service.d/gpu-proxy.conf
-      systemctl daemon-reload
-      echo ""DeCloud GPU proxy: created Ollama systemd drop-in for LD_PRELOAD""
-    fi
 ";
 
         var runcmdIndex = result.IndexOf("\nruncmd:", StringComparison.Ordinal);

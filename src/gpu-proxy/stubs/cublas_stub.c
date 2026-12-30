@@ -399,6 +399,17 @@ cublasStatus_t cublasSgemmStridedBatched(cublasHandle_t h, int ta, int tb,
         beta, C, CUDA_R_32F, ldc, strideC, batchCount, CUBLAS_COMPUTE_32F, -1);
 }
 
+/* The arrays of pointers are in the card's memory, as in cublasGemmBatchedEx. */
+cublasStatus_t cublasSgemmBatched(cublasHandle_t h, int ta, int tb,
+    int m, int n, int k, const float *alpha,
+    const float *const A[], int lda, const float *const B[], int ldb,
+    const float *beta, float *const C[], int ldc, int batchCount)
+{
+    return cublasGemmBatchedEx(h, ta, tb, m, n, k, alpha,
+        (const void *const *)A, CUDA_R_32F, lda, (const void *const *)B, CUDA_R_32F, ldb,
+        beta, (void *const *)C, CUDA_R_32F, ldc, batchCount, CUBLAS_COMPUTE_32F, -1);
+}
+
 /* FP64 */
 cublasStatus_t cublasDgemm_v2(cublasHandle_t h, int ta, int tb,
     int m, int n, int k, const double *alpha,
