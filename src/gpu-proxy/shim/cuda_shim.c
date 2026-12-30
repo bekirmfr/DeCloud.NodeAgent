@@ -443,6 +443,8 @@ typedef int cudaError_t;
 #define cudaErrorInvalidDeviceFunction 8
 #define cudaErrorNotSupported 71
 #define cudaErrorNoDevice 100
+#define cudaErrorInvalidPitchValue 12
+#define cudaErrorUnknown 999
 
 typedef void *cudaStream_t;
 typedef void *cudaEvent_t;
@@ -889,17 +891,17 @@ int decloud_shared_rpc_call(uint8_t cmd,
 
 static size_t get_fatbin_size(const void *fatbin_data)
 {
+    /* struct { uint32_t magic; uint16_t version; uint16_t header_size; uint64_t size; }
+     * 'size' counts the data after the header. */
     const uint8_t *p = (const uint8_t *)fatbin_data;
     uint32_t magic;
+    uint16_t header_size;
+    uint64_t size;
     memcpy(&magic, p, 4);
-    if (magic != FATBIN_MAGIC) {
-        uint64_t size;
-        memcpy(&size, p + 8, sizeof(size));
-        return (size_t)size;
-    }
-    uint64_t total_size;
-    memcpy(&total_size, p + 8, sizeof(total_size));
-    return (size_t)total_size;
+    memcpy(&header_size, p + 6, 2);
+    memcpy(&size, p + 8, 8);
+    if (magic == FATBIN_MAGIC && size > 0) size += header_size;
+    return (size_t)size;
 }
 
 void **__cudaRegisterFatBinary(void *fatCubin)
@@ -1560,9 +1562,27 @@ static RegisteredFunction *find_registered_function(uint64_t host_func_ptr)
     return NULL;
 }
 
+/* The compiler's launch code drops the result of cudaLaunchKernel, so an app learns about a
+ * step that could not start only by asking for the last error. The host can't answer that: it
+ * starts steps through the driver API, whose errors the runtime API never sees. */
+static __thread cudaError_t g_launch_error = cudaSuccess;
+
+static cudaError_t launch_kernel(const void *func, dim3 gridDim, dim3 blockDim,
+                                 void **args, size_t sharedMem,
+                                 cudaStream_t stream);
+
 cudaError_t cudaLaunchKernel(const void *func, dim3 gridDim, dim3 blockDim,
                               void **args, size_t sharedMem,
                               cudaStream_t stream)
+{
+    cudaError_t err = launch_kernel(func, gridDim, blockDim, args, sharedMem, stream);
+    if (err != cudaSuccess) g_launch_error = err;
+    return err;
+}
+
+static cudaError_t launch_kernel(const void *func, dim3 gridDim, dim3 blockDim,
+                                 void **args, size_t sharedMem,
+                                 cudaStream_t stream)
 {
     RegisteredFunction *rf = find_registered_function(
         (uint64_t)(uintptr_t)func);
@@ -1809,6 +1829,11 @@ cudaError_t cudaDriverGetVersion(int *version)
 
 cudaError_t cudaGetLastError(void)
 {
+    if (g_launch_error != cudaSuccess) {
+        cudaError_t err = g_launch_error;
+        g_launch_error = cudaSuccess;
+        return err;
+    }
     GpuGetLastErrorResponse resp;
     int err = rpc_call(GPU_CMD_GET_LAST_ERROR, NULL, 0, &resp, sizeof(resp), NULL);
     if (err != 0) return cudaSuccess;
@@ -1817,6 +1842,7 @@ cudaError_t cudaGetLastError(void)
 
 cudaError_t cudaPeekAtLastError(void)
 {
+    if (g_launch_error != cudaSuccess) return g_launch_error;
     /* Peek doesn't reset the error — but the daemon's cudaPeekAtLastError
      * also doesn't reset, so we can just forward it the same way.
      * We use status field 1 to tell daemon to use Peek variant. */
@@ -2267,8 +2293,64 @@ cudaError_t cudaMemcpy2DAsync(void *dst, size_t dpitch, const void *src,
                                size_t spitch, size_t width, size_t height,
                                cudaMemcpyKind_t kind, cudaStream_t stream)
 {
-    (void)dpitch; (void)spitch; (void)stream;
-    return cudaMemcpy(dst, src, width * height, kind);
+    (void)stream;
+    if (width == 0 || height == 0) return cudaSuccess;
+    if (width > dpitch || width > spitch) return cudaErrorInvalidPitchValue;
+
+    /* No gaps, or a row too long for one message: plain copies do it. */
+    if (width == dpitch && width == spitch)
+        return cudaMemcpy(dst, src, width * height, kind);
+    if (width > GPU_PROXY_CHUNK_SIZE) {
+        for (size_t row = 0; row < height; row++) {
+            cudaError_t err = cudaMemcpy((char *)dst + row * dpitch,
+                                         (const char *)src + row * spitch, width, kind);
+            if (err != cudaSuccess) return err;
+        }
+        return cudaSuccess;
+    }
+    if (kind == cudaMemcpyHostToHost) {
+        for (size_t row = 0; row < height; row++)
+            memcpy((char *)dst + row * dpitch, (const char *)src + row * spitch, width);
+        return cudaSuccess;
+    }
+
+    /* Only the host's rows travel, packed together. Between two places on the
+     * card nothing travels, so that is one message whatever the size. */
+    int to_card = kind == cudaMemcpyHostToDevice, from_card = kind == cudaMemcpyDeviceToHost;
+    size_t rows = (to_card || from_card) ? GPU_PROXY_CHUNK_SIZE / width : height;
+    if (rows > height) rows = height;
+    uint8_t *buf = malloc(sizeof(GpuMemcpy2DRequest) + (to_card || from_card ? rows * width : 0));
+    if (!buf) return cudaErrorMemoryAllocation;
+
+    int err = cudaSuccess;
+    for (size_t done = 0; done < height && err == cudaSuccess; done += rows) {
+        if (rows > height - done) rows = height - done;
+        uint8_t *d = (uint8_t *)dst + done * dpitch;
+        const uint8_t *s = (const uint8_t *)src + done * spitch;
+        GpuMemcpy2DRequest req = {
+            .dst = (uint64_t)(uintptr_t)d, .dst_pitch = dpitch,
+            .src = (uint64_t)(uintptr_t)s, .src_pitch = spitch,
+            .width = width, .height = rows, .kind = kind,
+        };
+        memcpy(buf, &req, sizeof(req));
+        uint8_t *packed = buf + sizeof(req);
+        uint32_t len = sizeof(req), got = 0;
+        if (to_card) {
+            for (size_t row = 0; row < rows; row++)
+                memcpy(packed + row * width, s + row * spitch, width);
+            len += (uint32_t)(rows * width);
+        }
+        err = rpc_call(GPU_CMD_MEMCPY_2D, buf, len, from_card ? packed : NULL,
+                       from_card ? (uint32_t)(rows * width) : 0, &got);
+        if (err == cudaSuccess && from_card) {
+            if (got != rows * width) { err = cudaErrorUnknown; break; }
+            for (size_t row = 0; row < rows; row++)
+                memcpy(d + row * dpitch, packed + row * width, width);
+        }
+    }
+    free(buf);
+    mask_fpe_exceptions();
+    return err;
 }
 
 typedef struct { int dummy; } cudaMemcpy3DPeerParms;

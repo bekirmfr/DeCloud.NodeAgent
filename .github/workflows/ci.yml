@@ -37,6 +37,9 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build
         run: dotnet build DeCloud.NodeAgent/DeCloud.NodeAgent.sln
+      # What can be checked without a graphics card. The rest is in src/gpu-proxy/lab.
+      - name: GPU sharing, messages and guest libraries
+        run: make -C DeCloud.NodeAgent/src/gpu-proxy test all-shims
       - name: Install qemu-utils (FrozenDiskTests) and openssh-server (SftpUploadTests)
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends qemu-utils openssh-server
       - name: Unit tests
