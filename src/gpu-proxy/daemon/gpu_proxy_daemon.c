@@ -301,10 +301,14 @@ static void load_tokens(void)
         return;
     }
 
-    char line[256];
+    /* Our own buffer, so that no copy of the keys stays behind in freed memory */
+    static char file_buf[4096];
+    setvbuf(f, file_buf, _IOFBF, sizeof(file_buf));
+
+    char line[256], hex_token[65];
     int count = 0;
     while (fgets(line, sizeof(line), f) && count < MAX_TOKENS) {
-        char hex_token[65], vm_id[64];
+        char vm_id[64];
         unsigned long long quota = 0; /* optional 3rd field, 0 = unlimited */
         unsigned int cid = 0;         /* optional 4th field, 0 = none (TCP) */
 
@@ -331,6 +335,9 @@ static void load_tokens(void)
     }
 
     fclose(f);
+    explicit_bzero(file_buf, sizeof(file_buf));
+    explicit_bzero(line, sizeof(line));
+    explicit_bzero(hex_token, sizeof(hex_token));
     LOG_INFO("Loaded %d auth token(s) from %s", count, g_token_file);
     pthread_mutex_unlock(&g_token_lock);
 }
@@ -522,6 +529,7 @@ typedef struct {
     uint32_t  steps_queued;
     CUstream  steps_stream;
     uint64_t  steps_turn_us;      /* when the oldest was first seen to be the next to finish */
+    uint64_t  steps_looked_us;    /* last look at them */
     uint64_t  steps_busy_us;      /* when the card began this row of steps */
 
     /* Metering / billing */
@@ -798,6 +806,8 @@ static int handle_hello(ConnectionCtx *ctx, const void *payload, uint32_t len)
     }
 
     ctx->logged_in = 1;
+    /* This process now works for one customer only: keep no other customer's key in it. */
+    if (g_in_forked_worker) explicit_bzero(g_tokens, sizeof(g_tokens));
 
     int count = 0;
     cudaError_t err = cudaGetDeviceCount(&count);
@@ -1140,6 +1150,25 @@ static int handle_device_synchronize(int fd)
  * Command handlers — module / function registration
  * ================================================================ */
 
+/* The driver trusts the sizes and addresses inside a module and gets no length from us.
+ * Refuse one that says it is longer than what was sent, or that points elsewhere. */
+static int module_fits(const uint8_t *data, uint64_t len)
+{
+    uint32_t magic;
+    if (len < 16) return 0;
+    memcpy(&magic, data, sizeof(magic));
+    if (magic == 0xBA55ED50) {              /* fat binary: magic, version, header size, size */
+        uint16_t header;
+        uint64_t size;
+        memcpy(&header, data + 6, sizeof(header));
+        memcpy(&size, data + 8, sizeof(size));
+        return header <= len && size <= len - header;
+    }
+    if (magic == 0x464C457F) return 1;      /* ELF */
+    if (magic == 0x466243B1) return 0;      /* wrapper: only holds an address */
+    return data[len - 1] == '\0';           /* PTX is text */
+}
+
 static int handle_register_module(ConnectionCtx *ctx, const void *payload, uint32_t payload_len)
 {
     if (payload_len < sizeof(GpuRegisterModuleRequest)) {
@@ -1155,6 +1184,11 @@ static int handle_register_module(ConnectionCtx *ctx, const void *payload, uint3
     if (fatbin_len < req.fatbin_size) {
         LOG_ERR("CID %u: register_module: fatbin truncated (%u < %lu)",
                 ctx->peer_cid, fatbin_len, (unsigned long)req.fatbin_size);
+        return send_response(ctx->fd, GPU_CMD_REGISTER_MODULE, -1, NULL, 0);
+    }
+
+    if (!module_fits(fatbin_data, req.fatbin_size)) {
+        LOG_ERR("CID %u: register_module: longer than what was sent", ctx->peer_cid);
         return send_response(ctx->fd, GPU_CMD_REGISTER_MODULE, -1, NULL, 0);
     }
 
@@ -1248,7 +1282,8 @@ static int handle_register_function(ConnectionCtx *ctx, const void *payload, uin
     const char *device_name = (const char *)payload + sizeof(req);
     uint32_t name_space = payload_len - sizeof(req);
 
-    if (req.device_name_len == 0 || req.device_name_len > name_space) {
+    if (req.device_name_len == 0 || req.device_name_len > name_space ||
+        device_name[req.device_name_len - 1] != '\0') {
         LOG_ERR("CID %u: register_function: bad device_name_len %u",
                 ctx->peer_cid, req.device_name_len);
         return send_response(ctx->fd, GPU_CMD_REGISTER_FUNCTION, -1, NULL, 0);
@@ -1302,33 +1337,31 @@ static int handle_register_function(ConnectionCtx *ctx, const void *payload, uin
     }
 
     /*
-     * Query parameter info using cuFuncGetParamInfo (CUDA 12.0+).
-     * If not available (older driver), fall back to a heuristic:
-     * we can't determine param sizes server-side, so we tell the shim
-     * to use sizeof(void*) for each param (works for pointer and scalar args
-     * up to 8 bytes, which covers most ML kernel signatures).
+     * Ask the driver what values the step takes (cuFuncGetParamInfo, CUDA 12.0+).
+     * Without that we can't tell whether a guest sent them all, so refuse.
      */
     fs->num_params = 0;
     memset(fs->param_sizes, 0, sizeof(fs->param_sizes));
     memset(fs->param_offsets, 0, sizeof(fs->param_offsets));
 
-    /*
-     * Try to introspect kernel parameter sizes via cuFuncGetParamInfo
-     * (CUDA 12.0+ Driver API, resolved at runtime via dlsym).
-     * If the symbol isn't available (e.g. WSL2, older drivers), fall
-     * back to num_params=0 which tells the shim to send sizes itself.
-     */
     pfn_cuFuncGetParamInfo fnGetParamInfo = resolve_cuFuncGetParamInfo();
-    if (fnGetParamInfo) {
-        for (uint32_t p = 0; p < GPU_MAX_KERNEL_PARAMS; p++) {
-            size_t paramOffset, paramSize;
-            cr = fnGetParamInfo(func, p, &paramOffset, &paramSize);
-            if (cr != CUDA_SUCCESS) break; /* no more params */
+    uint32_t p = 0;
+    size_t paramOffset, paramSize;
+    while (fnGetParamInfo && p <= GPU_MAX_KERNEL_PARAMS &&
+           fnGetParamInfo(func, p, &paramOffset, &paramSize) == CUDA_SUCCESS) {
+        if (p < GPU_MAX_KERNEL_PARAMS) {
             fs->param_offsets[p] = (uint32_t)paramOffset;
             fs->param_sizes[p] = (uint32_t)paramSize;
-            fs->num_params = p + 1;
         }
+        p++;
     }
+    if (!fnGetParamInfo || p > GPU_MAX_KERNEL_PARAMS) {
+        LOG_ERR("CID %u: register_function '%s': %s", ctx->peer_cid, device_name,
+                fnGetParamInfo ? "takes too many values" : "the driver can't say what values it takes");
+        fs->in_use = 0;
+        return send_response(ctx->fd, GPU_CMD_REGISTER_FUNCTION, CUDA_ERROR_NOT_SUPPORTED, NULL, 0);
+    }
+    fs->num_params = p;
 
     LOG_INFO("CID %u: registered function '%s' -> slot %d, %u params",
              ctx->peer_cid, device_name, func_slot, fs->num_params);
@@ -2018,6 +2051,7 @@ static void steps_timed_out(ConnectionCtx *ctx)
 /* Take the finished steps off the row and check the time limit. Doesn't wait. */
 static void steps_progress(ConnectionCtx *ctx)
 {
+    ctx->steps_looked_us = now_us();
     while (ctx->steps_queued) {
         CUresult cr = cuEventQuery(ctx->step_end[ctx->steps_first]);
         if (cr == CUDA_ERROR_NOT_READY) {
@@ -2081,20 +2115,16 @@ static CUresult steps_add(ConnectionCtx *ctx, CUstream stream, uint64_t started)
 }
 
 /* Read from the guest and look at the steps every millisecond, whether or not bytes
- * arrive. A guest must not escape the time limit by sending half a message, nor by
- * sending a long one in tiny pieces. */
+ * arrive. A guest must not escape the time limit by sending half a message, by
+ * sending a long one in tiny pieces, or by sending many short ones. */
 static int read_watched(ConnectionCtx *ctx, void *buf, size_t len)
 {
     size_t done = 0;
-    uint64_t looked = now_us();
     while (done < len) {
         if (ctx->steps_queued) {
             struct pollfd p = { .fd = ctx->fd, .events = POLLIN };
             int ready = poll(&p, 1, 1);
-            if (now_us() - looked >= 1000) {
-                steps_progress(ctx);
-                looked = now_us();
-            }
+            if (now_us() - ctx->steps_looked_us >= 1000) steps_progress(ctx);
             if (ready <= 0) continue;
         }
         ssize_t n = read(ctx->fd, (char *)buf + done, len - done);
@@ -2156,6 +2186,16 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
         return launch_answer(ctx, -1);
     }
 
+    /* The driver reads every value of the step from our memory, so all must have been sent. */
+    uint64_t needed = 0;
+    for (uint32_t i = 0; i < fs->num_params; i++) needed += fs->param_sizes[i];
+    if (req.num_params != fs->num_params || req.args_total_size != needed) {
+        LOG_ERR("CID %u: launch_kernel: %u values in %u bytes, the step has %u in %lu",
+                ctx->peer_cid, req.num_params, req.args_total_size,
+                fs->num_params, (unsigned long)needed);
+        return launch_answer(ctx, -1);
+    }
+
     if (ctx->cu_ctx) cuCtxSetCurrent(ctx->cu_ctx);
 
     /* Sync to ensure preceding async work has completed before we launch.
@@ -2187,10 +2227,9 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
     void *kernel_params[GPU_MAX_KERNEL_PARAMS];
     uint32_t offset = 0;
 
-    for (uint32_t i = 0; i < req.num_params && i < GPU_MAX_KERNEL_PARAMS; i++) {
+    for (uint32_t i = 0; i < fs->num_params; i++) {
         kernel_params[i] = (void *)(args_data + offset);
-        offset += (fs->num_params > 0 && i < fs->num_params)
-                    ? fs->param_sizes[i] : sizeof(uint64_t);
+        offset += fs->param_sizes[i];
     }
 
     /* Resolve stream */

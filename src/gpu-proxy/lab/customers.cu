@@ -75,24 +75,48 @@ static int customer() {
             if (!err) err = cudaDeviceSynchronize();
             out = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
         }
-        else if (w == "stall" || w == "flood") {
+        else if (w == "stall" || w == "flood" || w == "junk" || w == "short") {
             // The same step, then a message that doesn't end: half a header, or a long content in
-            // tiny pieces without a pause. Answers with what the host says and after how many ms.
+            // tiny pieces without a pause, or empty steps one after the other. Answers with what the host says and after how many ms.
             auto t = std::chrono::steady_clock::now();
+            // "short": the step again, but sent without its values. The host must refuse it.
             busy<<<1, 256>>>((u32 *)ptr, n);
             for (int fd = 3; fd < 256; fd++) {
                 sockaddr_in to{}; socklen_t len = sizeof to;
                 if (getpeername(fd, (sockaddr *)&to, &len) || to.sin_port != htons(atoi(getenv("DECLOUD_GPU_PROXY_PORT")))) continue;
                 GpuProxyHeader h{};
                 h.magic = GPU_PROXY_MAGIC; h.version = GPU_PROXY_VERSION; h.cmd = GPU_CMD_MEMCPY; h.payload_len = 1u << 30;
-                bool flood = w == "flood";
                 signal(SIGPIPE, SIG_IGN);
+                if (w == "short") {
+                    std::string m(sizeof h + sizeof(GpuLaunchKernelRequest), 0);
+                    GpuLaunchKernelRequest q{};
+                    h.cmd = GPU_CMD_LAUNCH_KERNEL; h.payload_len = sizeof q;
+                    q.host_func_ptr = (u64)(void *)busy;
+                    q.grid_dim_x = q.grid_dim_y = q.grid_dim_z = q.block_dim_x = q.block_dim_y = q.block_dim_z = 1;
+                    timeval wait{10, 0};
+                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+                    for (u32 values : {0u, 2u}) {
+                        q.num_params = values;
+                        memcpy(&m[0], &h, sizeof h); memcpy(&m[sizeof h], &q, sizeof q);
+                        GpuProxyHeader answer{};
+                        bool ok = write(fd, m.data(), m.size()) == (ssize_t)m.size() &&
+                                  recv(fd, &answer, sizeof answer, MSG_WAITALL) == sizeof answer;
+                        err = ok ? answer.status : -5;  // -5: no answer
+                        if (err != -1) break;
+                    }
+                    printf("= %d %llu\n", err, out);
+                    fflush(stdout);
+                    _exit(0);
+                }
+                bool flood = w != "stall", junk = w == "junk";
+                if (junk) { h.cmd = GPU_CMD_LAUNCH_KERNEL; h.flags = GPU_FLAG_NO_ANSWER; h.payload_len = 0; }
+                const GpuProxyHeader empty = h;
                 int size = flood ? sizeof h : 4;
                 bool sent = write(fd, &h, size) == size;
                 pollfd f{fd, POLLIN, 0};
                 auto ms = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count(); };
                 while (sent && ms() < 10000 && poll(&f, 1, flood ? 0 : 100) == 0)
-                    if (flood) sent = write(fd, "8 bytes", 8) == 8;
+                    if (flood) sent = junk ? write(fd, &empty, sizeof empty) == sizeof empty : write(fd, "8 bytes", 8) == 8;
                 out = ms();
                 if (recv(fd, &h, sizeof h, MSG_DONTWAIT) == sizeof h) err = h.status;
                 printf("= %d %llu\n", err, out);
@@ -238,6 +262,11 @@ int main(int argc, char **argv) {
             check("a second login doesn't lift the limit", r.err != 0, "it got more", r);
         }
     }
+    {   // The driver reads a step's values from the host program's memory
+        Customer a(A);
+        Answer m = a.order("alloc", 0, n), r = m.err ? m : a.order("short", m.out, 1);
+        check("a step without its values is refused", r.err == -1, "it ran, or the host program crashed", r);
+    }
     {   // The memory limit is for the whole customer, not for each program
         const u64 part = limit * 6 / 10;
         Customer a1(A), a2(A), b(B);
@@ -280,7 +309,7 @@ int main(int argc, char **argv) {
         check("a step over the time limit is stopped", t.err != 0, "it ran to the end, ms", t);
         check("the other customer keeps its memory and goes on", untouched(b, k.out, n) && !b.order("steal", k.out, n).err, "it was hit too", t);
         usleep(3000000);
-        for (const char *how : {"stall", "flood", "flood", "flood"}) {
+        for (const char *how : {"stall", "flood", "flood", "flood", "junk", "junk", "junk"}) {
             Answer q;
             {
                 Customer c(A);
@@ -288,7 +317,8 @@ int main(int argc, char **argv) {
                 if (!q.err) q = c.order(how, q.out, rounds);
             }
             check(*how == 's' ? "half a message doesn't hide a step from the time limit"
-                              : "a message in tiny pieces doesn't hide a step from the time limit",
+                  : *how == 'f' ? "a message in tiny pieces doesn't hide a step from the time limit"
+                              : "many short messages don't hide a step from the time limit",
                   q.err == cudaErrorLaunchTimeout && q.out < 1500, "not stopped in time", q);
             usleep(3000000);
         }
