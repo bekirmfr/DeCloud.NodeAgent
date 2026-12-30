@@ -1,5 +1,7 @@
 // GPU lab, small checks. Every check knows the right answer, so a direct run on the card
 // must pass them all; a check that then fails through GPU sharing shows a sharing bug.
+//   checks list        names the groups
+//   checks GROUP       runs one, so that an error in one group can't hide the others
 // Prints one line per check: "PASS name", "FAIL name: why" or "TIME name value unit".
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -105,66 +107,98 @@ static size_t wrong(const u32 *dev, u32 seed, int rounds) {
     return bad;
 }
 
+static void clearing() {
+    u32 *a, h[1000]; std::vector<u32> all(N);
+    OK(cudaMalloc(&a, N * 4));
+    OK(cudaMemset(a, 0x5A, N * 4));
+    OK(cudaMemcpy(all.data(), a, N * 4, cudaMemcpyDeviceToHost));
+    size_t bad = 0;
+    for (u32 v : all) bad += v != 0x5A5A5A5Au;
+    report("clearing memory before any step", bad, N);
+    tiny<<<1, 32>>>(a); OK(cudaGetLastError());
+    OK(cudaMemset(a, 0, N * 4));
+    OK(cudaMemcpy(h, a, sizeof h, cudaMemcpyDeviceToHost));
+    bad = 0;
+    for (u32 v : h) bad += v != 0;
+    report("clearing memory after a step", bad, 1000);
+    OK(cudaFree(a));
+}
+
 // Work on one stream must happen in the order it was asked for. Bug 23a suspect.
-static void order() {
-    const int rounds = 20000, repeats = 5, few = 200;
-    u32 *a, *b;
-    OK(cudaMalloc(&a, N * 4)); OK(cudaMalloc(&b, N * 4));
+// The expected values cost host time too, so they use few rounds; slow_copy does the waiting.
+static const int rounds = 20000, repeats = 5, few = 200;
+
+static void order_copy() {
+    u32 *a, *b, *c;
+    OK(cudaMalloc(&a, N * 4)); OK(cudaMalloc(&b, N * 4)); OK(cudaMalloc(&c, N * 4));
     cudaStream_t s; OK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
-    // The expected values cost host time too, so they use few rounds and "slow_copy" does the waiting.
     size_t bad = 0;
     for (u32 k = 1; k <= repeats; k++) {
-        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 7919, few);
-        OK(cudaMemset(b, 0, N * 4));
+        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 7919, few); OK(cudaGetLastError());
+        OK(cudaMemsetAsync(b, 0, N * 4, s)); OK(cudaMemsetAsync(c, 0, N * 4, s));
         OK(cudaStreamSynchronize(s));
-        u32 *c; OK(cudaMalloc(&c, N * 4)); OK(cudaMemset(c, 0, N * 4));
-        slow_copy<<<blocks(N), 256, 0, s>>>(c, a, N, rounds, 0);
+        slow_copy<<<blocks(N), 256, 0, s>>>(c, a, N, rounds, 0); OK(cudaGetLastError());
         OK(cudaMemcpyAsync(b, c, N * 4, cudaMemcpyDeviceToDevice, s));
         OK(cudaStreamSynchronize(s));
         bad += wrong(b, k * 7919, few);
-        OK(cudaFree(c));
     }
     report("copy on the card waits for the step before it", bad, (size_t)N * repeats);
+    OK(cudaStreamDestroy(s)); OK(cudaFree(a)); OK(cudaFree(b)); OK(cudaFree(c));
+}
 
-    bad = 0;
+static void order_input() {
+    u32 *a, *b, *c;
+    OK(cudaMalloc(&a, N * 4)); OK(cudaMalloc(&b, N * 4)); OK(cudaMalloc(&c, N * 4));
+    cudaStream_t s; OK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+    size_t bad = 0;
     std::vector<u32> junk(N, 0xDEADBEEF);
     for (u32 k = 1; k <= repeats; k++) {
-        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 104729, few);
-        slow_copy<<<blocks(N), 256, 0, s>>>(b, a, N, rounds, 0);
+        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 104729, few); OK(cudaGetLastError());
+        slow_copy<<<blocks(N), 256, 0, s>>>(b, a, N, rounds, 0); OK(cudaGetLastError());
         OK(cudaMemcpyAsync(a, junk.data(), N * 4, cudaMemcpyHostToDevice, s));
         OK(cudaStreamSynchronize(s));
         bad += wrong(b, k * 104729, few);
     }
     report("new input waits for the step before it", bad, (size_t)N * repeats);
+    OK(cudaStreamDestroy(s)); OK(cudaFree(a)); OK(cudaFree(b)); OK(cudaFree(c));
+}
 
-    bad = 0;
+static void order_clear() {
+    u32 *a, *b, *c;
+    OK(cudaMalloc(&a, N * 4)); OK(cudaMalloc(&b, N * 4)); OK(cudaMalloc(&c, N * 4));
+    cudaStream_t s; OK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+    size_t bad = 0;
     for (u32 k = 1; k <= repeats; k++) {
-        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 1299709, few);
-        slow_copy<<<blocks(N), 256, 0, s>>>(b, a, N, rounds, 0);
+        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 1299709, few); OK(cudaGetLastError());
+        slow_copy<<<blocks(N), 256, 0, s>>>(b, a, N, rounds, 0); OK(cudaGetLastError());
         OK(cudaMemsetAsync(a, 0, N * 4, s));
         OK(cudaStreamSynchronize(s));
         bad += wrong(b, k * 1299709, few);
     }
     report("clearing memory waits for the step before it", bad, (size_t)N * repeats);
+    OK(cudaStreamDestroy(s)); OK(cudaFree(a)); OK(cudaFree(b)); OK(cudaFree(c));
+}
 
-    // Two streams joined by an event.
-    bad = 0;
+static void order_streams() {
+    u32 *a, *b, *c;
+    OK(cudaMalloc(&a, N * 4)); OK(cudaMalloc(&b, N * 4)); OK(cudaMalloc(&c, N * 4));
+    cudaStream_t s; OK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+    size_t bad = 0;
     cudaStream_t t; OK(cudaStreamCreateWithFlags(&t, cudaStreamNonBlocking));
     cudaEvent_t e; OK(cudaEventCreate(&e));
-    u32 *c; OK(cudaMalloc(&c, N * 4));
     for (u32 k = 1; k <= repeats; k++) {
-        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 15485863, few);
+        slow_fill<<<blocks(N), 256, 0, s>>>(a, N, k * 15485863, few); OK(cudaGetLastError());
         OK(cudaMemsetAsync(b, 0, N * 4, s));
-        slow_copy<<<blocks(N), 256, 0, s>>>(b, a, N, rounds, 0);
+        slow_copy<<<blocks(N), 256, 0, s>>>(b, a, N, rounds, 0); OK(cudaGetLastError());
         OK(cudaEventRecord(e, s));
         OK(cudaStreamWaitEvent(t, e, 0));
-        slow_copy<<<blocks(N), 256, 0, t>>>(c, b, N, 1, 0);
+        slow_copy<<<blocks(N), 256, 0, t>>>(c, b, N, 1, 0); OK(cudaGetLastError());
         OK(cudaStreamSynchronize(t));
         bad += wrong(c, k * 15485863, few);
     }
     report("a second stream waits for the first", bad, (size_t)N * repeats);
-    OK(cudaFree(c)); OK(cudaEventDestroy(e)); OK(cudaStreamDestroy(t));
-    OK(cudaStreamDestroy(s)); OK(cudaFree(a)); OK(cudaFree(b));
+    OK(cudaEventDestroy(e)); OK(cudaStreamDestroy(t));
+    OK(cudaStreamDestroy(s)); OK(cudaFree(a)); OK(cudaFree(b)); OK(cudaFree(c));
 }
 
 static void params() {
@@ -180,6 +214,13 @@ static void params() {
     for (int i = 0; i < 14; i++) bad += h[i] != want[i];
     report("mixed parameters reach the card", bad, 14);
     OK(cudaFree(d)); OK(cudaFree(in));
+}
+
+// Apps ask for the last error after a step. One that can't start must not look fine.
+static void launch_error() {
+    u32 *d; OK(cudaMalloc(&d, 4)); OK(cudaMemset(d, 0, 4));
+    tiny<<<1, 100000>>>(d);                     // more threads than any card allows
+    report("a step that can't start is reported", cudaGetLastError() == cudaSuccess, 1);
 }
 
 // The table sizes of a 3B and an 8B model.
@@ -235,11 +276,19 @@ static void speed() {
     OK(cudaFree(p)); OK(cudaFree(a)); OK(cudaFree(d));
 }
 
-int main() {
-    copies(); padded_copy(); order(); params();
-    multiply("multiplication, 3B model size", 3072, 8192);
-    multiply("multiplication, 8B model size", 4096, 14336);
-    speed();
-    printf("DONE %d failed\n", failures);
-    return failures ? 1 : 0;
+static void multiply3() { multiply("multiplication, 3B model size", 3072, 8192); }
+static void multiply8() { multiply("multiplication, 8B model size", 4096, 14336); }
+
+int main(int argc, char **argv) {
+    struct { const char *name; void (*run)(); } groups[] = {
+        {"copies", copies}, {"padded_copy", padded_copy}, {"clearing", clearing},
+        {"order_copy", order_copy}, {"order_input", order_input}, {"order_clear", order_clear},
+        {"order_streams", order_streams}, {"params", params}, {"launch_error", launch_error}, {"multiply3", multiply3},
+        {"multiply8", multiply8}, {"speed", speed}};
+    for (auto &g : groups) {
+        if (argc < 2) return 3;
+        if (!strcmp(argv[1], "list")) puts(g.name);
+        else if (!strcmp(argv[1], g.name)) { g.run(); return failures ? 1 : 0; }
+    }
+    return 0;
 }

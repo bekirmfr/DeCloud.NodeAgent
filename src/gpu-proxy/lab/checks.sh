@@ -1,6 +1,8 @@
 #!/bin/bash
 # GPU lab, small checks: runs checks.cu directly on the card, then through GPU sharing.
-#   ./checks.sh          Needs nvcc, gcc, make and an NVIDIA card. No root, no downloads.
+#   ./checks.sh                all checks: directly, shared, and shared as before June 2026
+#   ./checks.sh trace GROUP    one group, shared, with every call the sharing program got
+# Needs nvcc, g++, make and an NVIDIA card. No root, no downloads.
 # Uses its own copy of the sharing program on 127.0.0.1 with its own name, port, key and
 # folder, so a node agent on the same machine neither sees it nor is disturbed by it.
 set -uo pipefail
@@ -27,31 +29,44 @@ mkdir "$W/guest" && cp "$W/src/build/libdecloud_cuda_shim.so" "$W/guest/libcudar
 # On WSL the real driver is here; Ubuntu's CUDA package has a copy that can't see the card.
 [ -d /usr/lib/wsl/lib ] && export LD_LIBRARY_PATH=/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
-run() { # name, command...
-  local name=$1; shift
-  echo; echo "== $name"
-  timeout 300 "$@" 2>"$W/err.log" | tee "$W/$name.txt"
-  local rc=${PIPESTATUS[0]}
-  grep -q '^DONE' "$W/$name.txt" || { echo "FAIL did not finish (exit $rc)"; tail -5 "$W/err.log"; }
-  return "$rc"
+run() { # way, command that gets a group name... Prints the checks; the log keeps what went wrong.
+  local way=$1 rc=0 g; shift
+  echo; echo "== $way"
+  for g in ${GROUP:-$("$W/checks" list)}; do
+    timeout 120 "$@" "$g" >"$W/out" 2>"$W/err" || rc=1
+    [ -s "$W/out" ] || echo "FAIL $g did not finish" >"$W/out"
+    cat "$W/out"; cat "$W/out" >>"$W/$way.txt"
+    if grep -q '^FAIL' "$W/out"; then
+      { grep -v '^\[' "$W/err"; grep -i 'fail\|error\|unknown\|0 params' "$W/err"; } | sort -u | head -5 | cut -c1-200 | sed 's/^/     guest: /'
+      # The program's last words before the failure. Only its verbose log has the calls.
+      [ -f "$W/server.log" ] && { grep -i 'ERROR' "$W/server.log" | tail -3
+        grep -i 'err=[1-9]\|-> [1-9]\|params' "$W/server.log" | tail -6; } | cut -c1-200 | sed 's/^/     host:  /'
+    fi
+    [ -n "${GROUP:-}" ] && grep -v 'registered function' "$W/server.log" | tail -60
+    [ -f "$W/server.log" ] && : >"$W/server.log"
+  done
+  return $rc
 }
-shared() { # name, server options...
-  local name=$1; shift
+shared() { # way, server options...
+  local way=$1; shift
   local key; key=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
   (umask 077; echo "$key lab 0 0" >"$W/tokens")
-  "$W/gpu-lab-server" -p $PORT -T 127.0.0.1 "$@" >"$W/server.log" 2>&1 &
+  # Its own process group: the program stops its whole group when it ends.
+  setsid stdbuf -oL "$W/gpu-lab-server" -p $PORT -T 127.0.0.1 "$@" >>"$W/server.log" 2>&1 &
   SERVER=$!
   for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done
-  run "$name" env LD_LIBRARY_PATH="$W/guest" LD_PRELOAD="$W/guest/libcudart.so.12" \
-    DECLOUD_GPU_PROXY_TRANSPORT=tcp DECLOUD_GPU_PROXY_HOST=127.0.0.1 \
+  run "$way" env LD_LIBRARY_PATH="$W/guest" LD_PRELOAD="$W/guest/libcudart.so.12" \
+    DECLOUD_GPU_PROXY_TRANSPORT=tcp DECLOUD_GPU_PROXY_HOST=127.0.0.1 DECLOUD_GPU_DEBUG=1 \
     DECLOUD_GPU_PROXY_PORT=$PORT DECLOUD_GPU_PROXY_TOKEN="$key" "$W/checks"
   local rc=$?
-  grep -i 'error' "$W/server.log" | sort | uniq -c | sort -rn | head -5
-  [ $rc -ne 0 ] && ! grep -q '^DONE' "$W/$name.txt" && tail -5 "$W/server.log"
-  stop
+  stop; rm -f "$W/server.log"
   return $rc
 }
 
+if [ "${1:-}" = trace ]; then
+  GROUP=${2:?which group} shared trace -v -t 30 -i auto
+  exit
+fi
 run direct "$W/checks" || { echo; echo "The direct run must pass first, so there is nothing to compare."; exit 2; }
 shared shared -t 30 -i auto; now=$?
 # What nodes ran until June 2026: steps were not waited for. Shows if the order checks can fail.
