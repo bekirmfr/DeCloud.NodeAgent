@@ -82,21 +82,33 @@ static void copies() {
     }
 }
 
-// Rows with unused space between them, as frameworks store parts of a table.
-static void padded_copy() {
-    const size_t rows = 64, width = 100, gap = 256;
-    std::vector<unsigned char> in(rows * gap), out(rows * width, 0);
-    for (size_t i = 0; i < in.size(); i++) in[i] = (unsigned char)(i % 251 + 1);
-    unsigned char *d;
-    OK(cudaMalloc(&d, rows * gap));
-    OK(cudaMemcpy(d, in.data(), in.size(), cudaMemcpyHostToDevice));
+// Rows with unused space between them, as frameworks store parts of a table: to the card, to
+// another place on it with other gaps, and back. The unused space must stay as it was.
+static void padded_copy(const char *name, size_t rows, size_t width) {
+    const size_t gap1 = width + 156, gap2 = width + 28, gap3 = width + 7;
+    std::vector<unsigned char> in(rows * gap1), out(rows * gap3, 0xEE), mid(rows * gap2);
+    for (size_t i = 0; i < in.size(); i++) in[i] = (unsigned char)(i % 251);
+    unsigned char *d, *e;
+    OK(cudaMalloc(&d, rows * gap2)); OK(cudaMalloc(&e, rows * gap1));
+    OK(cudaMemset(d, 0xEE, rows * gap2)); OK(cudaMemset(e, 0xEE, rows * gap1));
     cudaStream_t s; OK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
-    OK(cudaMemcpy2DAsync(out.data(), width, d, gap, width, rows, cudaMemcpyDeviceToHost, s));
+    OK(cudaMemcpy2DAsync(d, gap2, in.data(), gap1, width, rows, cudaMemcpyHostToDevice, s));
+    OK(cudaMemcpy2DAsync(e, gap1, d, gap2, width, rows, cudaMemcpyDeviceToDevice, s));
+    OK(cudaMemcpy2DAsync(out.data(), gap3, e, gap1, width, rows, cudaMemcpyDeviceToHost, s));
     OK(cudaStreamSynchronize(s));
+    OK(cudaMemcpy(mid.data(), d, mid.size(), cudaMemcpyDeviceToHost));
     size_t bad = 0;
-    for (size_t r = 0; r < rows; r++) for (size_t c = 0; c < width; c++) bad += out[r * width + c] != in[r * gap + c];
-    report("copy of rows with gaps", bad, rows * width);
-    OK(cudaStreamDestroy(s)); OK(cudaFree(d));
+    for (size_t r = 0; r < rows; r++) {
+        for (size_t c = 0; c < gap3; c++) bad += out[r * gap3 + c] != (c < width ? in[r * gap1 + c] : 0xEE);
+        for (size_t c = 0; c < gap2; c++) bad += mid[r * gap2 + c] != (c < width ? in[r * gap1 + c] : 0xEE);
+    }
+    report(name, bad, rows * (gap2 + gap3));
+    OK(cudaStreamDestroy(s)); OK(cudaFree(d)); OK(cudaFree(e));
+}
+static void padded_copies() {
+    padded_copy("copy of rows with gaps", 64, 100);
+    padded_copy("copy of many rows with gaps", 90000, 1000);     // more than one message
+    padded_copy("copy of long rows with gaps", 2, (33 << 20) + 5);
 }
 
 static size_t wrong(const u32 *dev, u32 seed, int rounds) {
@@ -220,7 +232,8 @@ static void params() {
 static void launch_error() {
     u32 *d; OK(cudaMalloc(&d, 4)); OK(cudaMemset(d, 0, 4));
     tiny<<<1, 100000>>>(d);                     // more threads than any card allows
-    report("a step that can't start is reported", cudaGetLastError() == cudaSuccess, 1);
+    cudaError_t peek = cudaPeekAtLastError(), get = cudaGetLastError(), after = cudaGetLastError();
+    report("a step that can't start is reported once", (peek == cudaSuccess) + (get == cudaSuccess) + (after != cudaSuccess), 3);
 }
 
 // The table sizes of a 3B and an 8B model.
@@ -281,7 +294,7 @@ static void multiply8() { multiply("multiplication, 8B model size", 4096, 14336)
 
 int main(int argc, char **argv) {
     struct { const char *name; void (*run)(); } groups[] = {
-        {"copies", copies}, {"padded_copy", padded_copy}, {"clearing", clearing},
+        {"copies", copies}, {"padded_copies", padded_copies}, {"clearing", clearing},
         {"order_copy", order_copy}, {"order_input", order_input}, {"order_clear", order_clear},
         {"order_streams", order_streams}, {"params", params}, {"launch_error", launch_error}, {"multiply3", multiply3},
         {"multiply8", multiply8}, {"speed", speed}};

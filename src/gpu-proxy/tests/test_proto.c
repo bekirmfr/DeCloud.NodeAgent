@@ -71,9 +71,9 @@ TEST(default_port)
     ASSERT_EQ(GPU_PROXY_PORT, 9999);
 }
 
-TEST(max_payload_is_64mb)
+TEST(max_payload_is_2gb)
 {
-    ASSERT_EQ(GPU_PROXY_MAX_PAYLOAD, 64 * 1024 * 1024);
+    ASSERT_EQ(GPU_PROXY_MAX_PAYLOAD, 2048UL * 1024 * 1024);
 }
 
 TEST(max_kernel_params)
@@ -130,6 +130,11 @@ TEST(memcpy_request_is_28_bytes)
     ASSERT_EQ(sizeof(GpuMemcpyRequest), 28);
 }
 
+TEST(memcpy_2d_request_is_52_bytes)
+{
+    ASSERT_EQ(sizeof(GpuMemcpy2DRequest), 52);
+}
+
 TEST(memset_request_is_20_bytes)
 {
     ASSERT_EQ(sizeof(GpuMemsetRequest), 20);
@@ -152,8 +157,8 @@ TEST(register_function_request_is_20_bytes)
 
 TEST(register_function_response_size)
 {
-    /* num_params(4) + param_sizes[64]*4 = 4 + 256 = 260 */
-    ASSERT_EQ(sizeof(GpuRegisterFunctionResponse), 260);
+    /* num_params(4) + param_sizes[64]*4 + param_offsets[64]*4 = 516 */
+    ASSERT_EQ(sizeof(GpuRegisterFunctionResponse), 516);
 }
 
 TEST(launch_kernel_request_is_56_bytes)
@@ -415,7 +420,7 @@ int main(void)
     run_test_magic_value();
     run_test_version_is_two();
     run_test_default_port();
-    run_test_max_payload_is_64mb();
+    run_test_max_payload_is_2gb();
     run_test_max_kernel_params();
     run_test_default_kernel_timeout();
 
@@ -428,6 +433,7 @@ int main(void)
     run_test_malloc_response_is_8_bytes();
     run_test_free_request_is_8_bytes();
     run_test_memcpy_request_is_28_bytes();
+    run_test_memcpy_2d_request_is_52_bytes();
     run_test_memset_request_is_20_bytes();
     run_test_register_module_request_is_8_bytes();
     run_test_register_module_response_is_8_bytes();

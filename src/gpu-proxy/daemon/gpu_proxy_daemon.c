@@ -1010,6 +1010,72 @@ static int handle_memcpy(ConnectionCtx *ctx, const void *payload, uint32_t paylo
     }
 }
 
+static int handle_memcpy_2d(ConnectionCtx *ctx, const void *payload, uint32_t payload_len)
+{
+    int fd = ctx->fd;
+    GpuMemcpy2DRequest req;
+    uint64_t bytes;
+
+    if (payload_len < sizeof(req)) {
+        return send_response(fd, GPU_CMD_MEMCPY_2D, cudaErrorInvalidValue, NULL, 0);
+    }
+    memcpy(&req, payload, sizeof(req));
+    if (__builtin_mul_overflow(req.width, req.height, &bytes)) {
+        return send_response(fd, GPU_CMD_MEMCPY_2D, cudaErrorInvalidValue, NULL, 0);
+    }
+
+    if (ctx->cu_ctx) cuCtxSetCurrent(ctx->cu_ctx);
+
+    /* Steps asked for before this copy must be done first (see handle_memcpy). */
+    cudaError_t err = cudaDeviceSynchronize();
+    if (err != cudaSuccess) {
+        return send_response(fd, GPU_CMD_MEMCPY_2D, (int32_t)err, NULL, 0);
+    }
+
+    void *dst = (void *)(uintptr_t)req.dst;
+    const void *src = (const void *)(uintptr_t)req.src;
+
+    switch (req.kind) {
+    case GPU_MEMCPY_HOST_TO_DEVICE:
+        if (payload_len - sizeof(req) != bytes) {
+            return send_response(fd, GPU_CMD_MEMCPY_2D, cudaErrorInvalidValue, NULL, 0);
+        }
+        err = cudaMemcpy2D(dst, (size_t)req.dst_pitch,
+                           (const uint8_t *)payload + sizeof(req), (size_t)req.width,
+                           (size_t)req.width, (size_t)req.height, cudaMemcpyHostToDevice);
+        break;
+
+    case GPU_MEMCPY_DEVICE_TO_HOST: {
+        if (bytes == 0 || bytes > GPU_PROXY_CHUNK_SIZE) {
+            return send_response(fd, GPU_CMD_MEMCPY_2D, cudaErrorInvalidValue, NULL, 0);
+        }
+        void *buf = malloc((size_t)bytes);
+        if (!buf) {
+            return send_response(fd, GPU_CMD_MEMCPY_2D, cudaErrorMemoryAllocation, NULL, 0);
+        }
+        err = cudaMemcpy2D(buf, (size_t)req.width, src, (size_t)req.src_pitch,
+                           (size_t)req.width, (size_t)req.height, cudaMemcpyDeviceToHost);
+        int rc = err == cudaSuccess
+            ? send_response(fd, GPU_CMD_MEMCPY_2D, 0, buf, (uint32_t)bytes)
+            : send_response(fd, GPU_CMD_MEMCPY_2D, (int32_t)err, NULL, 0);
+        free(buf);
+        return rc;
+    }
+
+    case GPU_MEMCPY_DEVICE_TO_DEVICE:
+        err = cudaMemcpy2D(dst, (size_t)req.dst_pitch, src, (size_t)req.src_pitch,
+                           (size_t)req.width, (size_t)req.height, cudaMemcpyDeviceToDevice);
+        break;
+
+    default:
+        err = cudaErrorInvalidMemcpyDirection;
+    }
+
+    LOG_DBG("cudaMemcpy2D kind=%d %lux%lu (err=%d)", req.kind,
+            (unsigned long)req.width, (unsigned long)req.height, err);
+    return send_response(fd, GPU_CMD_MEMCPY_2D, (int32_t)err, NULL, 0);
+}
+
 static int handle_memset(int fd, const void *payload, uint32_t len)
 {
     GpuMemsetRequest req;
@@ -1990,11 +2056,20 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
                 cr = sync_cr;
                 break;
             }
-            if (now_us() >= deadline) {
+            uint64_t now = now_us();
+            if (now >= deadline) {
                 timed_out = 1;
                 break;
             }
-            usleep(1000); /* 1ms polling interval */
+            /* Most steps of an AI model end within microseconds, and even the shortest
+             * sleep costs far more than that. So look again at once at first, then sleep
+             * for an eighth of the time waited so far: a long step costs little processor
+             * time, and no step waits much longer than it runs. */
+            uint64_t waited = now - t0;
+            if (waited > 200) {
+                uint64_t nap = waited / 8;
+                usleep(nap < 1000 ? (useconds_t)nap : 1000);
+            }
         }
 
         if (timed_out) {
@@ -2456,6 +2531,9 @@ static void *connection_handler(void *arg)
             break;
         case GPU_CMD_MEMCPY:
             rc = handle_memcpy(ctx, buf, hdr.payload_len);
+            break;
+        case GPU_CMD_MEMCPY_2D:
+            rc = handle_memcpy_2d(ctx, buf, hdr.payload_len);
             break;
         case GPU_CMD_MEMSET:
             rc = handle_memset(fd, buf, hdr.payload_len);

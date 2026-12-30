@@ -40,6 +40,7 @@ typedef enum {
     GPU_CMD_FREE                   = 0x11,
     GPU_CMD_MEMCPY                 = 0x12,
     GPU_CMD_MEMSET                 = 0x13,
+    GPU_CMD_MEMCPY_2D              = 0x14,
 
     /* Execution */
     GPU_CMD_LAUNCH_KERNEL          = 0x20,
@@ -198,6 +199,18 @@ typedef struct __attribute__((packed)) {
 static inline uint32_t gpu_memcpy_h2d_payload_len(uint64_t count) {
     return (uint32_t)(sizeof(GpuMemcpyRequest) + count);
 }
+
+/* --- MEMCPY 2D --- Rows with gaps between them. Only the rows travel: after the request for
+ * host to device, as the response for device to host. A pitch on the host side is ignored. */
+typedef struct __attribute__((packed)) {
+    uint64_t dst;
+    uint64_t dst_pitch;
+    uint64_t src;
+    uint64_t src_pitch;
+    uint64_t width;
+    uint64_t height;
+    int32_t  kind;
+} GpuMemcpy2DRequest;
 
 /* --- MEMSET --- */
 typedef struct __attribute__((packed)) {
