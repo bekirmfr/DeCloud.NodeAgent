@@ -246,9 +246,15 @@ public class AgentCallerTests
     [Fact]
     public void Asking_for_sign_in_texts_without_end_does_not_fill_the_memory()
     {
-        var (signIn, _) = SignIn();
+        var (signIn, clock) = SignIn();
         var first = signIn.NewChallenge("localhost:5100")!.Value;
-        for (var i = 0; i < 500; i++) signIn.NewChallenge("localhost:5100");
+        // Time moves between the requests, as it does outside a test: with a clock that
+        // stands still all texts run out at the same moment and none is the oldest.
+        for (var i = 0; i < 500; i++)
+        {
+            clock.Now += TimeSpan.FromMilliseconds(1);
+            signIn.NewChallenge("localhost:5100");
+        }
         Assert.Null(signIn.SignIn(first.Nonce, Sign(first.Text))); // the oldest ones are dropped
         Assert.NotNull(Session(signIn));
     }
