@@ -182,6 +182,19 @@ vm_state_name() {
     fi
 }
 
+# The orchestrator sends a tier as its number or its name. Shown with the website's names.
+# 0 is the HIGHEST tier (the node can host everything), not "unassigned".
+tier_label() {
+    case "${1,,}" in
+        0|guaranteed) echo "Guaranteed" ;;
+        1|standard)   echo "Standard" ;;
+        2|balanced)   echo "Balanced" ;;
+        3|burstable)  echo "Burstable" ;;
+        ""|null|n/a)  echo "N/A" ;;
+        *)            echo "$1" ;;
+    esac
+}
+
 # Human-readable bytes
 human_bytes() {
     local bytes="${1:-0}"
@@ -1915,19 +1928,7 @@ cmd_status() {
             highest_tier=$(echo "$perf" | jq -r '.highestTier   // empty' 2>/dev/null)
             is_acceptable=$(echo "$perf" | jq -r '.isAcceptable // "false"' 2>/dev/null)
 
-            # QualityTier enum: 0=Dedicated, 1=Standard, 2=Balanced, 3=Burstable.
-            # 0 is the HIGHEST tier (node can host everything), not "unassigned".
-            # The orchestrator may serialize this as an int (0) or the enum name
-            # ("Guaranteed" is the code name for the product-facing "Dedicated"),
-            # so match both forms case-insensitively.
-            case "${highest_tier,,}" in
-                0|guaranteed|dedicated) tier_name="Dedicated (0)" ;;
-                1|standard)             tier_name="Standard (1)" ;;
-                2|balanced)             tier_name="Balanced (2)" ;;
-                3|burstable)            tier_name="Burstable (3)" ;;
-                ""|null)                tier_name="N/A" ;;
-                *)                      tier_name="$highest_tier" ;;
-            esac
+            tier_name=$(tier_label "$highest_tier")
 
             if [[ "$is_acceptable" == "true" ]]; then
                 log_success "Evaluated"
@@ -2279,14 +2280,14 @@ cmd_performance() {
         printf "  Total Points:     %s\n" "$(printf "%.0f" "$total_points"    2>/dev/null || echo "$total_points")"
         echo ""
         echo -e "${BOLD}Tier Eligibility:${NC}"
-        echo -e "  Highest Tier:     ${BOLD}$highest_tier${NC}"
+        echo -e "  Highest Tier:     ${BOLD}$(tier_label "$highest_tier")${NC}"
         echo -e "  Is Acceptable:    $is_acceptable"
         echo ""
         echo -e "${BOLD}Eligible Tiers:${NC}"
         if echo "$perf" | jq -e '.eligibleTiers' >/dev/null 2>&1; then
             local tiers; tiers=$(echo "$perf" | jq -r '.eligibleTiers[]' 2>/dev/null)
             if [[ -n "$tiers" ]]; then
-                while IFS= read -r tier; do echo "  • $tier"; done <<< "$tiers"
+                while IFS= read -r tier; do echo "  • $(tier_label "$tier")"; done <<< "$tiers"
             else
                 echo "  No tier data available"
             fi
@@ -2441,7 +2442,7 @@ cmd_evaluate() {
         echo "  Benchmark Score:  $(echo "$eval" | jq -r '.benchmarkScore     // "N/A"')"
         echo "  Capped Score:     $(echo "$eval" | jq -r '.cappedBenchmarkScore // "N/A"')"
         printf "  Points per Core:  %s\n" "$(echo "$eval" | jq -r '.pointsPerCore      // "N/A"')"
-        echo -e "  Highest Tier:     $(echo "$eval" | jq -r '.highestTier        // "N/A"')"
+        echo "  Highest Tier:     $(tier_label "$(echo "$eval" | jq -r '.highestTier')")"
 
         echo ""
         echo -e "${BOLD}Processor, measured by the orchestrator:${NC}"
