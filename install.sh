@@ -2984,6 +2984,13 @@ main() {
     
     parse_args "$@"
 
+    # Both use /opt/decloud/publish and the decloud command, and this script would delete
+    # the Orchestrator that is there.
+    if [ -e /etc/systemd/system/decloud-orchestrator.service ]; then
+        log_error "This machine runs the DeCloud Orchestrator. A node needs a machine of its own."
+        exit 1
+    fi
+
     # settings.json is the operator's file. On update, only refresh
     # install-time identity fields (orchestrator_url, wallet).
     # On first install, create with defaults. Never touch operator

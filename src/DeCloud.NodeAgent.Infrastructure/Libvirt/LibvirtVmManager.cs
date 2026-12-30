@@ -2629,7 +2629,8 @@ public class LibvirtVmManager : IVmManager
                     // Remove MAC-bound netplan before networkd starts — overlay netplan
                     // contains the source node's MAC address which causes network-online.target
                     // to hang forever on the receiving node (different MAC).
-                    "  - \"printf 'network:\\\\n  version: 2\\\\n  ethernets:\\\\n    enp1s0:\\\\n      dhcp4: true\\\\n' > /etc/netplan/50-cloud-init.yaml\"\n";
+                    "  - \"printf 'network:\\\\n  version: 2\\\\n  ethernets:\\\\n    enp1s0:\\\\n      dhcp4: true\\\\n' > /etc/netplan/50-cloud-init.yaml\"\n" +
+                    (spec.Snapshot != null ? OwnMachineId(spec.Id) : "");
 
                 _logger.LogInformation(
                     "VM {VmId}: migration — using minimal cloud-init to preserve overlay state",
@@ -2646,6 +2647,8 @@ public class LibvirtVmManager : IVmManager
                 ? $"migration-{spec.Id}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}"
                 : spec.Id;
             var metaData = $"instance-id: {instanceId}\nlocal-hostname: {spec.Name}\n";
+            // Runs bootcmd before the network starts, see OwnMachineId.
+            if (spec.Snapshot != null) metaData += "dsmode: local\n";
             await File.WriteAllTextAsync(metaDataPath, metaData, ct);
 
             if (spec.DiskChunkMap is { Count: > 0 })
@@ -2713,6 +2716,15 @@ public class LibvirtVmManager : IVmManager
             throw;
         }
     }
+
+    /// <summary>
+    /// A new VM made from a snapshot carries the machine id of the VM the snapshot was taken of.
+    /// systemd-networkd asks for its address with that id, so on one node both would get the same
+    /// address. The id has to change before the network starts. CloudInitCleaner empties it only
+    /// on nodes with a kernel for libguestfs or with the nbd module.
+    /// </summary>
+    internal static string OwnMachineId(string vmId) =>
+        $"  - \"[ ! -e /etc/machine-id ] || echo {Guid.Parse(vmId):N} > /etc/machine-id\"\n";
 
     /// <summary>
     /// Ensure qemu-guest-agent is installed and explicitly started in cloud-init.
