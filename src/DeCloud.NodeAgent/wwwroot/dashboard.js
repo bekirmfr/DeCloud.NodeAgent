@@ -36,14 +36,16 @@ function showSignIn(session) {
     if ($('sign-in')) return;
     const box = document.createElement('div');
     box.id = 'sign-in';
-    box.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(10,11,15,.96);display:flex;' +
+    box.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0a0b0f;display:flex;' +
         'align-items:center;justify-content:center;font-family:inherit;color:#f0f2f5';
     box.innerHTML = '<div style="max-width:30rem;padding:2rem;text-align:center">' +
         '<h2 style="margin:0 0 .75rem">DeCloud node dashboard</h2>' +
-        '<p id="sign-in-text" style="margin:0 0 1.25rem;line-height:1.5"></p>' +
+        '<p id="sign-in-text" style="margin:0 0 .4rem;line-height:1.5"></p>' +
+        '<p id="sign-in-owner" style="margin:0 0 1.25rem;font-family:ui-monospace,Consolas,monospace;font-size:.82rem;' +
+        'white-space:nowrap;color:#9aa3b2"></p>' +
         '<button id="sign-in-button" style="padding:.7rem 1.4rem;border:0;border-radius:.5rem;background:#00d4aa;' +
         'color:#0a0b0f;font-weight:600;cursor:pointer">Sign in with wallet</button>' +
-        '<p id="sign-in-note" style="margin:1rem 0 0;color:#ff7a7a;min-height:1.5em"></p></div>';
+        '<p id="sign-in-note" style="margin:1rem 0 0;color:#ff7a7a;min-height:3em;line-height:1.5"></p></div>';
     document.body.appendChild(box);
     const say = (id, text) => { $(id).textContent = text; };
     if (!session.owner) {
@@ -51,29 +53,75 @@ function showSignIn(session) {
         $('sign-in-button').remove();
         return;
     }
-    say('sign-in-text', 'Sign in with the wallet that owns this node: ' + session.owner);
-    $('sign-in-button').addEventListener('click', async () => {
-        say('sign-in-note', '');
+    say('sign-in-text', 'Sign in with the wallet that owns this node:');
+    say('sign-in-owner', session.owner);
+    const short = session.owner.slice(0, 6) + '…' + session.owner.slice(-4);
+    // What went wrong, in plain words, and what to do next. A wallet answers with codes;
+    // its own wording is for programmers.
+    const explain = e => {
+        if (e?.plain) return e.message;
+        if (e?.code === 4001) return 'You closed the wallet window without signing. Click the button to try again.';
+        if (e?.code === -32002) return 'Your wallet is already asking you. Open the wallet window and answer it there.';
+        if (e?.code === 4100) return 'Your wallet is locked or has not allowed this page. Open the wallet, unlock it and try again.';
+        if (e?.code === 4900 || e?.code === 4901) return 'Your wallet is not connected. Open it, check it is working and try again.';
+        return 'The sign-in did not work. Try again; if it keeps failing, reload the page.';
+    };
+    const plain = text => Object.assign(new Error(text), { plain: true });
+    const note = (text, problem) => {
+        $('sign-in-note').style.color = problem ? '#ff7a7a' : '#9aa3b2';
+        say('sign-in-note', text);
+    };
+    const button = $('sign-in-button');
+    const waiting = (on, label) => {
+        button.disabled = on;
+        button.style.opacity = on ? '.6' : '1';
+        button.style.cursor = on ? 'default' : 'pointer';
+        button.textContent = label;
+    };
+    button.addEventListener('click', async () => {
+        if (button.disabled) return; // one request at a time: a second one only confuses the wallet
         try {
-            if (!window.ethereum) throw new Error('No wallet found in this browser.');
-            const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
-            const account = accounts.find(a => a.toLowerCase() === session.owner.toLowerCase());
-            if (!account) throw new Error('Switch your wallet to ' + session.owner + ' and try again.');
+            if (!window.ethereum)
+                throw plain('This browser has no wallet. Open this page in the browser where your wallet extension is installed.');
+            waiting(true, 'Waiting for your wallet…');
+            note('Answer the window your wallet has opened. If you see none, click the wallet icon in the browser.', false);
+            const owners = list => list.find(a => a.toLowerCase() === session.owner.toLowerCase());
+            let account = owners(await window.ethereum.request({ method: 'eth_requestAccounts' }));
+            if (!account) {
+                // The wallet gave this page another account. Let the owner pick the right one.
+                note('Your wallet offered another account. Choose ' + short + ' in the wallet window.', false);
+                try {
+                    await window.ethereum.request({ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }] });
+                    account = owners(await window.ethereum.request({ method: 'eth_accounts' }));
+                } catch (e) {
+                    if (e?.code === 4001 || e?.code === -32002) throw e;
+                    // A wallet without an account picker: the owner switches by hand.
+                }
+            }
+            if (!account)
+                throw plain('This page only opens for the account ' + short + '. Choose it in your wallet, or add it there if it is missing, then try again.');
             // A fresh text each time: the node accepts each one once.
             const fresh = await (await fetch('/api/dashboard/session')).json();
             const hex = '0x' + Array.from(new TextEncoder().encode(fresh.text), b => b.toString(16).padStart(2, '0')).join('');
             const signature = await window.ethereum.request({ method: 'personal_sign', params: [hex, account] });
+            waiting(true, 'Signing in…');
             const r = await fetch('/api/dashboard/session', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ nonce: fresh.nonce, signature }),
             });
-            if (!r.ok) throw new Error('The node did not accept the signature.');
+            if (!r.ok)
+                throw plain(r.status === 401
+                    ? 'The node did not accept the signature. Sign with the wallet shown above, within five minutes of clicking.'
+                    : 'The node did not answer the sign-in. Check that it is running and try again.');
             box.remove();
             loadFast();
             loadFirewall();
         } catch (e) {
-            say('sign-in-note', e?.message || 'Sign-in failed.');
+            console.warn('Dashboard sign-in:', e);
+            note(explain(e), true);
+            // While the wallet still holds an open request, a new click would be refused again.
+            waiting(false, e?.code === -32002 ? 'Try again' : 'Sign in with wallet');
         }
     });
 }
