@@ -29,6 +29,7 @@ public class VmsController : ControllerBase
     /// <summary>
     /// List all VMs on this node
     /// </summary>
+    [AllowCallers(AgentCaller.Local | AgentCaller.Orchestrator | AgentCaller.Dashboard)]
     [HttpGet]
     public async Task<ActionResult<List<VmInstance>>> GetAll(CancellationToken ct)
     {

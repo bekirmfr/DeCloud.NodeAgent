@@ -20,7 +20,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from .client import BaseClient
+from .client import BaseClient, is_localhost
+
+# The node program serves this machine's tools through a socket that only root
+# can open. Port 5100 is for the VMs and the web dashboard and trusts no address.
+AGENT_SOCKET = "/run/decloud/agent.sock"
 
 
 class NodeAgentClient(BaseClient):
@@ -29,7 +33,8 @@ class NodeAgentClient(BaseClient):
         headers: dict[str, str] = {}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        super().__init__(base_url, headers=headers)
+        super().__init__(base_url, headers=headers,
+                         uds=AGENT_SOCKET if is_localhost(base_url) else None)
 
     # ─── /api/dashboard/* ──────────────────────────────────────────────
 

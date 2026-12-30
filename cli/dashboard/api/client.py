@@ -37,7 +37,8 @@ class ApiError(Exception):
 class BaseClient:
     """Thin async wrapper around httpx with auth, retry, and HTTPS guard."""
 
-    def __init__(self, base_url: str, headers: dict[str, str] | None = None) -> None:
+    def __init__(self, base_url: str, headers: dict[str, str] | None = None,
+                 uds: str | None = None) -> None:
         if base_url.startswith("http://") and not _is_localhost(base_url):
             if base_url not in _warned_plain_http:
                 log.warning(
@@ -51,6 +52,8 @@ class BaseClient:
             headers=headers or {},
             timeout=_TIMEOUT,
             follow_redirects=True,
+            # A Unix socket instead of a TCP connection, when given.
+            transport=httpx.AsyncHTTPTransport(uds=uds) if uds else None,
         )
 
     async def get(self, path: str, **kwargs: Any) -> Any:
@@ -95,6 +98,10 @@ def _raise(resp: httpx.Response) -> None:
     except Exception:
         msg = resp.text[:200]
     raise ApiError(resp.status_code, msg)
+
+
+def is_localhost(url: str) -> bool:
+    return _is_localhost(url)
 
 
 def _is_localhost(url: str) -> bool:

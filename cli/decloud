@@ -45,7 +45,18 @@ readonly PUBLISH_DIR="/opt/decloud/publish"
 readonly SERVICE_NAME="decloud-node-agent"
 
 # Node agent API (overridable via env)
-NODE_AGENT_URL="${NODE_AGENT_URL:-http://localhost:5100}"
+# The node program serves this machine's tools through a socket that only root can
+# open. Port 5100 is for the VMs and the web dashboard and trusts no address.
+readonly AGENT_SOCKET="/run/decloud/agent.sock"
+NODE_AGENT_URL="${NODE_AGENT_URL:-http://localhost}"
+agent_curl() {
+    if [[ $EUID -ne 0 && ! -w "$AGENT_SOCKET" ]]; then
+        [[ -n "${AGENT_SUDO_HINT_SHOWN:-}" ]] || log_error "Only root may talk to the node program. Run this command with sudo."
+        AGENT_SUDO_HINT_SHOWN=1
+        return 7
+    fi
+    curl --unix-socket "$AGENT_SOCKET" "$@"
+}
 
 # VmStatus enum of DeCloud.Shared (Enums/VmStatus.cs), same order
 readonly -a VM_STATE_NAMES=(
@@ -227,14 +238,14 @@ api_call() {
     code_file=$(mktemp)
 
     if [[ -n "$data" ]]; then
-        curl -s -o "$tmp" -w "%{http_code}" \
+        agent_curl -s -o "$tmp" -w "%{http_code}" \
             -X "$method" \
             -H "Content-Type: application/json" \
             -d "$data" \
             --connect-timeout 5 \
             "$url" 2>/dev/null > "$code_file" || true
     else
-        curl -s -o "$tmp" -w "%{http_code}" \
+        agent_curl -s -o "$tmp" -w "%{http_code}" \
             -X "$method" \
             --connect-timeout 5 \
             "$url" 2>/dev/null > "$code_file" || true
@@ -2441,7 +2452,7 @@ cmd_evaluate() {
 
     # Not api_post: it keeps the reason of a failure to itself.
     local result http_code
-    result=$(curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -d "{}" \
+    result=$(agent_curl -s -w '\n%{http_code}' -X POST -H "Content-Type: application/json" -d "{}" \
         --connect-timeout 5 "${NODE_AGENT_URL}/api/orchestrator/evaluate" 2>/dev/null) || true
     http_code=${result##*$'\n'}
     result=${result%$'\n'*}
@@ -2638,7 +2649,7 @@ _vm_cleanup_one() {
     # when no libvirt domain or disk exists (a deploy that died mid-provision) --
     # exactly the case the old libvirt-only path could never clear.
     local http_code
-    http_code=$(curl -s -o /dev/null -w "%{http_code}" \
+    http_code=$(agent_curl -s -o /dev/null -w "%{http_code}" \
         -X DELETE "${NODE_AGENT_URL}/api/vms/${vm_id}" \
         -H "X-API-Key: $(get_api_key)" 2>/dev/null || echo "000")
 
@@ -2707,7 +2718,7 @@ cmd_vm_reboot() {
 
     log_info "Hard rebooting VM $vmId (virsh destroy + start)..."
     local response http_code
-    response=$(curl -s -w "\n%{http_code}" \
+    response=$(agent_curl -s -w "\n%{http_code}" \
         -X POST "${NODE_AGENT_URL}/api/vms/${vmId}/hard-reboot" \
         -H "X-API-Key: $(get_api_key)" 2>/dev/null)
     http_code=$(echo "$response" | tail -1)
@@ -2805,7 +2816,7 @@ cmd_vm_diagnose_system() {
     # ── Obligations ──────────────────────────────────────────────────────────
     echo -e "${BOLD}Obligations:${NC}"
     local obligations
-    obligations=$(curl -sf --max-time 5 \
+    obligations=$(agent_curl -sf --max-time 5 \
         -H "X-API-Key: $api_key" \
         "${NODE_AGENT_URL}/api/obligations" 2>/dev/null || echo "")
 
@@ -2823,7 +2834,7 @@ cmd_vm_diagnose_system() {
     # ── VM states ─────────────────────────────────────────────────────────────
     echo -e "${BOLD}System VM States:${NC}"
     local vms
-    vms=$(curl -sf --max-time 5 \
+    vms=$(agent_curl -sf --max-time 5 \
         -H "X-API-Key: $api_key" \
         "${NODE_AGENT_URL}/api/vms" 2>/dev/null || echo "")
 
@@ -2886,7 +2897,7 @@ cmd_vm_diagnose_system() {
                 continue
             fi
             local code
-            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 \
+            code=$(agent_curl -s -o /dev/null -w "%{http_code}" --max-time 3 \
                 -H "X-API-Key: $api_key" \
                 "${NODE_AGENT_URL}/api/proxy/${vmid}/80/health" 2>/dev/null || echo "ERR")
             if [[ "$code" == "200" ]]; then
@@ -3637,7 +3648,7 @@ ${BOLD}OTHER:${NC}
 
 ${BOLD}ENVIRONMENT VARIABLES:${NC}
     DEBUG=1                 Enable debug output
-    NODE_AGENT_URL          Override API base URL (default: http://localhost:5100)
+    NODE_AGENT_URL          Override API base URL (default: http://localhost, through the node's socket)
 
 ${BOLD}KEY FILES:${NC}
     $CREDENTIALS_FILE
@@ -3718,6 +3729,10 @@ cmd_dashboard() {
         exit $EXIT_ERROR
     fi
 
+    # The node program answers only root. The owner's own settings stay in use.
+    if [[ $EUID -ne 0 ]]; then
+        exec sudo HOME="$HOME" "$shim" "$@"
+    fi
     exec "$shim" "$@"
 }
 
