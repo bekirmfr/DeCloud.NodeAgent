@@ -2,19 +2,20 @@
 """GPU lab: the same AI model writes the same text directly on the card and through
 GPU sharing. Different text means that sharing changes the results.
 
-    lab.py [--models llama3.2:3b dolphin-llama3:8b] [--tokens 1000] [--old]
+    lab.py [--models dolphin-llama3:8b] [--tokens 1000] [--old]
 
 --old also runs the settings nodes had until June 2026 (one shared context, no waiting
 for a step to finish), to see whether the garbled text of bug 23a comes back.
-Needs Docker with the NVIDIA runtime. Everything it starts is removed at the end;
-the downloaded models stay in the Docker volume gpu-lab-models.
+Needs what checks.sh needs, Docker with the NVIDIA runtime, and the guest libraries a node
+has installed for its VMs. Everything it starts is removed at the end; the downloaded
+models stay in the Docker volume gpu-lab-models.
 """
-import argparse, json, pathlib, re, secrets, subprocess, sys, tempfile, time, urllib.request
+import argparse, json, os, pathlib, re, resource, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 NAME = "gpu-lab"
-PORT = 11999            # on 127.0.0.1 only
-DIRECT_IMAGE = "ollama/ollama:0.7.0"
+PORT, SERVER_PORT = 11999, 19999            # on 127.0.0.1 only
+IMAGE = "ollama/ollama:0.7.0"               # the version our AI Chatbot template uses
 PROMPT = "Write 40 numbered sentences about the ocean. Every sentence must tell something new."
 # The same settings as the AI Chatbot template, for both ways.
 SETTINGS = {
@@ -22,6 +23,19 @@ SETTINGS = {
     "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_MAX_LOADED_MODELS": "1", "GGML_CUDA_FORCE_MMQ": "1",
     "GGML_CUDA_DISABLE_GRAPHS": "1", "GGML_CUDA_NO_PEER_COPY": "1",
 }
+
+# Puts the guest libraries in place the way that template does it.
+AS_CUSTOMER = """set -e; b=/shims; l=/usr/local/lib; o=/usr/lib/ollama/cuda_v12; s=/usr/lib/x86_64-linux-gnu
+cp $b/libdecloud_cuda_shim.so $b/libcublas_stub.so $b/libcuda.so.1 $b/libnvidia-ml.so.1 $l/
+rm -f $o/libcudart.so.12 $o/libcublas.so.12 $o/libcublasLt.so.12
+cp $b/libdecloud_cuda_shim.so $o/libcudart.so.12
+cp $b/libcublas_stub.so $o/libcublas.so.12
+cp $b/libdecloud_cuda_shim.so $o/libcublasLt.so.12
+cp $b/libcuda.so.1 $b/libnvidia-ml.so.1 $s/
+ldconfig
+export LD_LIBRARY_PATH=$l LD_PRELOAD=$l/libdecloud_cuda_shim.so
+exec /bin/ollama serve"""
+server = None
 
 
 def docker(*args, check=True):
@@ -32,8 +46,12 @@ def docker(*args, check=True):
 
 
 def cleanup():
-    docker("rm", "-f", f"{NAME}-app", f"{NAME}-server", check=False)
-    docker("network", "rm", NAME, check=False)
+    global server
+    docker("rm", "-f", f"{NAME}-app", check=False)
+    if server:
+        server.terminate()
+        server.wait()
+    server = None
 
 
 def api(path, body=None, timeout=1800):
@@ -42,16 +60,16 @@ def api(path, body=None, timeout=1800):
         return json.load(r)
 
 
-def start_app(shared, token=None):
-    args = ["run", "-d", "--name", f"{NAME}-app", "--network", NAME, "--memory", "8g",
-            "-p", f"127.0.0.1:{PORT}:11434", "-v", f"{NAME}-models:/root/.ollama"]
+def start_app(shared, work, shims):
+    args = ["run", "-d", "--name", f"{NAME}-app", "--network", "host", "--memory", "8g",
+            "-e", f"OLLAMA_HOST=127.0.0.1:{PORT}", "-v", f"{NAME}-models:/root/.ollama"]
     for k, v in SETTINGS.items():
         args += ["-e", f"{k}={v}"]
     if shared:
-        env = pathlib.Path(token) / "gpu-proxy.env"
-        docker(*args, "-v", f"{env}:/etc/decloud/gpu-proxy.env:ro", f"{NAME}-customer")
+        docker(*args, "-v", f"{work / 'gpu-proxy.env'}:/etc/decloud/gpu-proxy.env:ro",
+               "-v", f"{shims}:/shims:ro", "--entrypoint", "sh", IMAGE, "-c", AS_CUSTOMER)
     else:
-        docker(*args, "--gpus", "all", DIRECT_IMAGE)
+        docker(*args, "--gpus", "all", IMAGE)
     for _ in range(60):
         try:
             return api("/api/version", timeout=2)
@@ -60,23 +78,50 @@ def start_app(shared, token=None):
     sys.exit("Ollama did not start:\n" + docker("logs", "--tail", "40", f"{NAME}-app", check=False))
 
 
+def build_server(work):
+    """The host program, built like install.sh does on a node, but with its key file in our own
+    folder and another name: a node agent stops every process that has the real name."""
+    src = work / "src"
+    for d in ("daemon", "proto"):
+        shutil.copytree(HERE.parent / d, src / d)
+    shutil.copy(HERE.parent / "Makefile", src)
+    code = src / "daemon" / "gpu_proxy_daemon.c"
+    real = "/var/lib/decloud/gpu-proxy-tokens"
+    if real not in code.read_text():
+        sys.exit("The key file path has moved in the program")
+    code.write_text(code.read_text().replace(real, str(work / "tokens")))
+    cuda = os.environ.get("CUDA_HOME") or ("/usr/local/cuda" if os.path.isdir("/usr/local/cuda/include") else "/usr")
+    r = subprocess.run(["make", "-C", str(src), "daemon", f"CUDA_HOME={cuda}"], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("The sharing program did not build:\n" + r.stderr[-3000:])
+    os.rename(src / "build" / "gpu-proxy-daemon", work / "gpu-lab-server")
+
+
 def start_server(work, flags):
-    """The host program with one customer. Only the lab's own network can reach it."""
+    """The host program with one customer. Only this machine can reach it."""
+    global server
     token = secrets.token_hex(32)
-    (work / "tokens").mkdir(exist_ok=True)
-    (work / "tokens" / "gpu-proxy-tokens").write_text(f"{token} lab-customer 0 0\n")
-    docker("run", "-d", "--name", f"{NAME}-server", "--network", NAME, "--gpus", "all",
-           "-v", f"{work / 'tokens'}:/var/lib/decloud:ro", f"{NAME}-server",
-           "-p", "19999", "-T", "0.0.0.0", *flags)
-    time.sleep(3)
-    if docker("inspect", "-f", "{{.State.Running}}", f"{NAME}-server").strip() != "true":
-        sys.exit("The sharing program stopped:\n" + docker("logs", f"{NAME}-server", check=False))
-    ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-                f"{NAME}-server").strip()
-    (work / "gpu-proxy.env").write_text(
-        f"DECLOUD_GPU_PROXY_TRANSPORT=tcp\nDECLOUD_GPU_PROXY_PORT=19999\n"
-        f"DECLOUD_GPU_PROXY_HOST={ip}\nDECLOUD_GPU_PROXY_TOKEN={token}\n"
-        "LD_PRELOAD=/usr/local/lib/libdecloud_cuda_shim.so\n")
+    for name, text in (("tokens", f"{token} lab-customer 0 0\n"),
+                       ("gpu-proxy.env", f"DECLOUD_GPU_PROXY_TRANSPORT=tcp\nDECLOUD_GPU_PROXY_PORT={SERVER_PORT}\n"
+                                         f"DECLOUD_GPU_PROXY_HOST=127.0.0.1\nDECLOUD_GPU_PROXY_TOKEN={token}\n")):
+        (work / name).write_text(text)
+    env = dict(os.environ)
+    if os.path.isdir("/usr/lib/wsl/lib"):  # the real driver on WSL
+        env["LD_LIBRARY_PATH"] = "/usr/lib/wsl/lib:" + env.get("LD_LIBRARY_PATH", "")
+    # Its own session, because it stops its whole process group when it ends. No crash dumps:
+    # WSL would write 250 MB for each.
+    server = subprocess.Popen(["stdbuf", "-oL", str(work / "gpu-lab-server"), "-p", str(SERVER_PORT), "-T", "127.0.0.1", *flags],
+                              stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, env=env,
+                              start_new_session=True,
+                              preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (1, 1)))
+    for _ in range(100):
+        if server.poll() is not None:
+            break
+        try:
+            return socket.create_connection(("127.0.0.1", SERVER_PORT), 1).close()
+        except OSError:
+            time.sleep(0.1)
+    sys.exit("The sharing program did not start:\n" + (work / "server.log").read_text()[-3000:])
 
 
 def write_text(model, tokens):
@@ -94,6 +139,38 @@ def garbled(text):
     return len(re.findall(r"\bG\b|\u0120|[a-z]G|GG", text))
 
 
+def card(what):
+    smi = "/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else "nvidia-smi"
+    return subprocess.check_output([smi, f"--query-gpu={what}", "--format=csv,noheader,nounits"], text=True).split("\n")[0].strip()
+
+
+class Watch:
+    """The card's power limit and load while a model writes. A laptop can cut the limit to a
+    fraction at any moment, and a speed measured then says nothing about sharing."""
+    def __enter__(self):
+        self.seen, self.done = [], threading.Event()
+        self.thread = threading.Thread(target=self.look)
+        self.thread.start()
+        return self
+
+    def look(self):
+        while not self.done.wait(2):
+            try:
+                self.seen.append([float(x) for x in card(
+                    "enforced.power.limit,utilization.gpu,clocks.gr,temperature.gpu").split(",")])
+            except (ValueError, subprocess.SubprocessError):
+                pass  # the driver has no number at times, for example while the card wakes up
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join()
+
+    def summary(self):
+        limits, load, clock, heat = zip(*self.seen) if self.seen else ([0], [0], [0], [0])
+        mean = lambda v: sum(v) / len(v)
+        return {"least_watts": min(limits), "busy": mean(load), "clock": mean(clock), "heat": max(heat)}
+
+
 def compare(direct, shared):
     if shared["on_card"] < 1:
         return False, f"only {shared['on_card']:.0%} of the model was on the card, so this proves nothing"
@@ -108,43 +185,54 @@ def compare(direct, shared):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--models", nargs="+", default=["llama3.2:3b", "dolphin-llama3:8b"])
+    p.add_argument("--models", nargs="+", default=["dolphin-llama3:8b"])
     p.add_argument("--tokens", type=int, default=1000)
     p.add_argument("--old", action="store_true")
     p.add_argument("--need-mib", type=int, default=6500, help="free card memory required to start")
+    p.add_argument("--shims", default="/usr/local/lib/decloud-gpu-shim", help="folder with the guest libraries")
     p.add_argument("--out", default="gpu-lab-results.json")
     a = p.parse_args()
 
-    cleanup()
-    print("Building the images (slow the first time)", flush=True)
-    for target in ("server", "customer"):
-        docker("build", "-q", "--target", target, "-t", f"{NAME}-{target}",
-               "-f", str(HERE / "Dockerfile"), str(HERE.parent))
-    docker("network", "create", NAME)
-    free = int(docker("run", "--rm", "--gpus", "all", "--entrypoint", "nvidia-smi", f"{NAME}-server",
-                      "--query-gpu=memory.free", "--format=csv,noheader,nounits").split()[0])
+    docker("rm", "-f", f"{NAME}-app", check=False)
+    if not os.path.isfile(f"{a.shims}/libcublas_stub.so"):
+        sys.exit(f"No guest libraries in {a.shims}. A node with a graphics card has them there; see --shims.")
+    free = int(card("memory.free"))
     if free < a.need_mib:
         sys.exit(f"Only {free} MiB is free on the card, {a.need_mib} needed. Somebody else is using it.")
 
-    ways = [("direct", None), ("direct again", None), ("shared", ["-t", "30", "-i", "auto"])]
+    ways = [("direct", None), ("shared", ["-t", "30", "-i", "auto"]), ("direct again", None)]
     if a.old:
         ways.append(("shared, old settings", ["-t", "0", "-i", "threaded"]))
     results = {m: {} for m in a.models}
     with tempfile.TemporaryDirectory(prefix="gpu-lab-") as d:
         work = pathlib.Path(d)
+        build_server(work)
+        print(f"Downloading {IMAGE} if needed", flush=True)
+        if docker("images", "-q", IMAGE).strip() == "":
+            docker("pull", "-q", IMAGE)
         for way, flags in ways:
             if flags:
                 start_server(work, flags)
-            start_app(bool(flags), work)
+            start_app(bool(flags), work, a.shims)
             for m in a.models:
                 if way == "direct":
                     print(f"Downloading {m} if needed", flush=True)
                     api("/api/pull", {"model": m, "stream": False}, timeout=7200)
-                r = results[m][way] = write_text(m, a.tokens)
-                print(f"{m:20} {way:22} {r['tokens']} tokens, {r['speed']:.1f} a second", flush=True)
+                with Watch() as watch:
+                    r = write_text(m, a.tokens)
+                r.update(watch.summary())
+                results[m][way] = r
+                print(f"{m:20} {way:22} {r['tokens']} tokens, {r['speed']:.1f} a second; card {r['busy']:.0f}% busy at "
+                      f"{r['clock']:.0f} MHz, up to {r['heat']:.0f} degrees, limit never under {r['least_watts']:.0f} watts", flush=True)
                 pathlib.Path(a.out).write_text(json.dumps(results, indent=1))
                 api("/api/generate", {"model": m, "keep_alive": 0})
-            docker("rm", "-f", f"{NAME}-app", f"{NAME}-server", check=False)
+            docker("rm", "-f", f"{NAME}-app", check=False)
+            if flags:  # the program's totals for each connection: steps, and the time it waited for them
+                time.sleep(2)
+                lines = (work / "server.log").read_text().splitlines()
+                for l in [l for l in lines if "ERROR" in l][:5] + [l for l in lines if "final stats" in l and "kernels=0 " not in l]:
+                    print("      host: " + l)
+            cleanup()
 
     ok = True
     print("\nResult")
@@ -157,13 +245,17 @@ def main():
         for way in r:
             if way.startswith("shared"):
                 good, why = compare(r["direct"], r[way])
-                share = r[way]["speed"] / r["direct"]["speed"]
-                print(f"  {'PASS' if good else 'FAIL'}  {m}, {way}: {why}; speed {share:.0%} of direct")
+                d = r["direct"]
+                same = min(d["least_watts"], r[way]["least_watts"]) > 0.85 * max(d["least_watts"], r[way]["least_watts"])
+                speed = (f"speed {r[way]['speed'] / d['speed']:.0%} of direct" if same else
+                         f"speed unknown, because the card's limit went from {d['least_watts']:.0f} to {r[way]['least_watts']:.0f} watts")
+                print(f"  {'PASS' if good else 'FAIL'}  {m}, {way}: {why}; {speed}")
                 ok &= good or way != "shared"
     sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         main()
     finally:

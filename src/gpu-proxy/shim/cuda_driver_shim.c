@@ -1202,16 +1202,18 @@ CUresult cuEventRecord(CUevent hEvent, CUstream hStream)
     return CUDA_SUCCESS;
 }
 
+CUresult cuCtxSynchronize(void);
+
 CUresult cuEventSynchronize(CUevent hEvent)
 {
-    (void)hEvent;
-    return CUDA_SUCCESS;
+    (void)hEvent;  /* events are not passed on; everything before one is done after this */
+    return cuCtxSynchronize();
 }
 
 CUresult cuEventQuery(CUevent hEvent)
 {
-    (void)hEvent;
-    return CUDA_SUCCESS;
+    (void)hEvent;  /* events are not passed on; everything before one is done after this */
+    return cuCtxSynchronize();
 }
 
 CUresult cuEventElapsedTime(float *pMilliseconds, CUevent hStart,

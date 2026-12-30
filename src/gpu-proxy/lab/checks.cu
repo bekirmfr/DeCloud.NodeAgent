@@ -91,6 +91,7 @@ static void padded_copy(const char *name, size_t rows, size_t width) {
     unsigned char *d, *e;
     OK(cudaMalloc(&d, rows * gap2)); OK(cudaMalloc(&e, rows * gap1));
     OK(cudaMemset(d, 0xEE, rows * gap2)); OK(cudaMemset(e, 0xEE, rows * gap1));
+    OK(cudaDeviceSynchronize());  // clearing goes on after the call returns, and the copies use another stream
     cudaStream_t s; OK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
     OK(cudaMemcpy2DAsync(d, gap2, in.data(), gap1, width, rows, cudaMemcpyHostToDevice, s));
     OK(cudaMemcpy2DAsync(e, gap1, d, gap2, width, rows, cudaMemcpyDeviceToDevice, s));
@@ -229,6 +230,17 @@ static void params() {
 }
 
 // Apps ask for the last error after a step. One that can't start must not look fine.
+// A host may tell about this one only when the program waits. It must tell, and once.
+static void late_error() {
+    u32 *d; OK(cudaMalloc(&d, 4)); OK(cudaMemset(d, 0, 4));
+    tiny<<<1, 1, 100 << 20>>>(d);               // more shared memory than any card has
+    int told = (cudaGetLastError() != cudaSuccess) + (cudaDeviceSynchronize() != cudaSuccess);
+    cudaGetLastError();
+    int again = cudaDeviceSynchronize() != cudaSuccess;
+    tiny<<<1, 1>>>(d);
+    u32 h = 0; OK(cudaMemcpy(&h, d, 4, cudaMemcpyDeviceToHost));
+    report("an error on the way is told once, and work goes on", (told != 1) + again + (h != 1), 3);
+}
 static void launch_error() {
     u32 *d; OK(cudaMalloc(&d, 4)); OK(cudaMemset(d, 0, 4));
     tiny<<<1, 100000>>>(d);                     // more threads than any card allows
@@ -296,7 +308,7 @@ int main(int argc, char **argv) {
     struct { const char *name; void (*run)(); } groups[] = {
         {"copies", copies}, {"padded_copies", padded_copies}, {"clearing", clearing},
         {"order_copy", order_copy}, {"order_input", order_input}, {"order_clear", order_clear},
-        {"order_streams", order_streams}, {"params", params}, {"launch_error", launch_error}, {"multiply3", multiply3},
+        {"order_streams", order_streams}, {"params", params}, {"launch_error", launch_error}, {"late_error", late_error}, {"multiply3", multiply3},
         {"multiply8", multiply8}, {"speed", speed}};
     for (auto &g : groups) {
         if (argc < 2) return 3;
