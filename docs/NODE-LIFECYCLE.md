@@ -320,16 +320,17 @@ performance tier, and determines which system VM roles it must host.
 | **Inputs** | None |
 | **State change** | None (remains ENROLLED); enriches node record with evaluation data |
 | **Precondition** | Node must be registered (JWT exists) |
-| **Side effects** | Orchestrator runs benchmark command on node; computes `PerformanceEvaluation`; assigns obligations (DHT, Relay, BlockStore based on eligibility); generates obligation identity states and system VM templates; agent caches evaluation locally |
-| **Network** | `POST /api/nodes/{id}/evaluate` (JWT-authenticated); orchestrator sends benchmark command to node, receives raw results |
+| **Side effects** | Orchestrator measures the processor and the network; computes `PerformanceEvaluation`; assigns obligations (DHT, Relay, BlockStore based on eligibility); generates obligation identity states and system VM templates; agent caches evaluation locally |
+| **Network** | `POST /api/nodes/me/processor-test`, `/api/nodes/me/network-test`, then `/api/nodes/me/evaluate` (JWT-authenticated) |
 | **Authorization** | Existing JWT — no wallet involvement |
-| **Failure mode** | If benchmark fails, agent retries; orchestrator returns error with guidance |
+| **Failure mode** | Without a processor measurement from the last 15 minutes the orchestrator refuses; the node keeps its earlier score |
 
-The orchestrator is authoritative for evaluation. The node does not
-self-evaluate and send a claimed score. The orchestrator sends the
-benchmark command, receives raw output, and computes the score. This
-prevents incentive misalignment — a node cannot lie about performance
-to earn more compute points.
+The orchestrator is authoritative for evaluation. It gives the node a
+calculation with random starting numbers, holds the clock, and repeats
+a few pieces to see that the answers are right: first on one core, then
+on all of them. The fastest core decides the tier, and the work of all
+cores together decides the compute points. What the node says about its
+cores and speed counts for nothing.
 
 The evaluation response includes:
 - Performance evaluation (benchmark score, points per core, performance multiplier, eligible tiers)
@@ -344,9 +345,8 @@ The operator sees:
 ```
 ✓ Performance evaluation complete
 
-  Benchmark Score:  3200 (capped: 3200)
-  Points per Core:  3.20
-  Total Points:     25.60 (8 cores × 3.20)
+  Compute Points:   78
+  Processor Score:  3200
   Highest Tier:     Standard
   Eligible Tiers:   Standard, Balanced, Burstable
 
@@ -376,11 +376,8 @@ Nodes are economically incentivized — they earn money based on compute
 points offered. A node that self-evaluates could report inflated
 benchmark scores to get more points and charge more.
 
-The orchestrator controls the benchmark (which command, which duration,
-which scoring formula) and validates the raw output. The node executes
-the benchmark but does not interpret the results. Defense in depth:
-the orchestrator can re-evaluate any node at any time via the
-heartbeat command channel.
+The orchestrator gives out the work, times it and checks the answers.
+One trick remains: borrowing a stronger computer during the test.
 
 ### `decloud allocate`
 

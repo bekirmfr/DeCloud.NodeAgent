@@ -152,11 +152,12 @@ class HardwareScreen(BaseScreen):
             # Fetch snapshot (always fast) + cached inventory in parallel.
             # GET /api/node/resources?cached=true returns the HardwareInventory
             # from the in-memory cache (populated by the first heartbeat after
-            # agent start) without running a CPU benchmark.  Falls back to the
+            # agent start) without looking at the hardware again.  Falls back to the
             # flat snapshot if the cache isn't warm yet (404).
-            inv_r, snap_r = await asyncio.gather(
+            inv_r, snap_r, perf_r = await asyncio.gather(
                 na.get("/api/node/resources", params={"cached": "true"}),
                 na.node_snapshot(),
+                na.get("/api/orchestrator/performance"),
                 return_exceptions=True,
             )
         finally:
@@ -164,11 +165,13 @@ class HardwareScreen(BaseScreen):
 
         snap = snap_r if isinstance(snap_r, dict) else {}
         inv  = inv_r  if isinstance(inv_r,  dict) else None
+        # The score is the orchestrator's measurement; the node has none of its own.
+        score = perf_r.get("benchmarkScore") if isinstance(perf_r, dict) else None
 
         if inv:
-            self._apply(inv, snap)
+            self._apply({**inv, "cpu": {**(inv.get("cpu") or {}), "benchmarkScore": score}}, snap)
         elif snap:
-            self._apply_from_snapshot(snap)
+            self._apply_from_snapshot({**snap, "benchmarkScore": score})
 
         self.mark_updated()
 

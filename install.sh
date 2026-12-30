@@ -841,9 +841,8 @@ download_artifact_verified() {
     log_success "Verified $name"
 }
 
-# What the node agent needs besides libvirt and QEMU themselves. Without
-# sysbench a node gets no score, and without a score no VMs.
-LIBVIRT_TOOLS="bridge-utils virtinst cloud-image-utils genisoimage qemu-utils libguestfs-tools openssh-client sysbench"
+# What the node agent needs besides libvirt and QEMU themselves.
+LIBVIRT_TOOLS="bridge-utils virtinst cloud-image-utils genisoimage qemu-utils libguestfs-tools openssh-client"
 
 # A machine that already had libvirt may lack some of the tools. Installs only
 # those: a libvirt or QEMU that runs VMs is neither upgraded nor restarted.

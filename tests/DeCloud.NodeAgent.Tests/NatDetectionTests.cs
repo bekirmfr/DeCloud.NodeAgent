@@ -37,8 +37,7 @@ public class NatDetectionTests
             Mock.Of<INodeStateService>(),
             metadata.Object,
             vmRepository: null!,   // not used by network discovery
-            NullLogger<ResourceDiscoveryService>.Instance,
-            Mock.Of<ICpuBenchmarkService>());
+            NullLogger<ResourceDiscoveryService>.Instance);
         return (discovery, executor);
     }
 

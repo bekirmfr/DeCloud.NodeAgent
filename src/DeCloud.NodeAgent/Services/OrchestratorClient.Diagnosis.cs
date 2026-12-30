@@ -340,14 +340,11 @@ public partial class OrchestratorClient
         {
             var inventory = await _resourceDiscovery.DiscoverAllAsync(ct);
 
-            // Never send a score that wasn't measured: the old one stays in force.
-            if (inventory.Cpu.BenchmarkScore <= 0)
-                throw new BenchmarkFailedException(
-                    "The CPU speed test did not run, so the node was not evaluated and keeps its earlier score. " +
-                    "It needs the sysbench tool; the agent's log has the exact error.");
-
             var (processor, processorProblem) = await _processorTest.RunAsync(
                 _httpClient.BaseAddress!, _httpClient.DefaultRequestHeaders.Authorization, inventory.Cpu.PhysicalCores, ct);
+            // The points come from it. Without one the orchestrator refuses the evaluation.
+            if (processor == null)
+                throw new EvaluationFailedException($"The processor was not measured: {processorProblem}.");
 
             // Before the evaluation, which decides with the speed whether this node can be a relay.
             var (speed, problem) = await _networkSpeedTest.RunAsync(
@@ -365,7 +362,9 @@ public partial class OrchestratorClient
                 _logger.LogWarning(
                     "Evaluation failed: {StatusCode} - {Reason}",
                     (int)response.StatusCode, response.ReasonPhrase);
-                return null;
+                throw new EvaluationFailedException(response.StatusCode == System.Net.HttpStatusCode.BadRequest
+                    ? await response.Content.ReadAsStringAsync(ct)
+                    : $"The orchestrator answered {(int)response.StatusCode}.");
             }
 
             var content = await response.Content.ReadAsStringAsync(ct);
@@ -480,10 +479,10 @@ public partial class OrchestratorClient
             return evalResponse with
             {
                 NetworkSpeed = speed, NetworkTestProblem = problem,
-                ProcessorSpeed = processor, ProcessorTestProblem = processorProblem,
+                ProcessorSpeed = processor,
             };
         }
-        catch (BenchmarkFailedException)
+        catch (EvaluationFailedException)
         {
             throw;
         }

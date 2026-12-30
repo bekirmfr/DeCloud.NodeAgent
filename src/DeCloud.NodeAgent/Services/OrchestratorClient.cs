@@ -119,34 +119,37 @@ public partial class OrchestratorClient : IOrchestratorClient
         _nodeId = _nodeMetadata.NodeId;
 
         await LoadCredentialsAsync();
+    }
 
+    public async Task FetchStateAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            await FetchAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not get this node's state from the orchestrator; what is on disk counts");
+        }
+    }
+
+    private async Task FetchAsync(CancellationToken ct)
+    {
         var isInternetReachable = await IsInternetReachableAsync(ct);
         _nodeState.SetInternetReachable(isInternetReachable);
 
         var isOrchestratorReachable = await IsOrchestratorReachableAsync(ct);
         _nodeState.SetOrchestratorReachable(isOrchestratorReachable);
 
-        // Pre-fetch performance evaluation, scheduling config, and the
-        // orchestrator's stored allocation. All three follow the same
-        // pattern: the orchestrator is authoritative, the local cache file
-        // is a fallback used only when the orchestrator is unreachable at
-        // startup. Fetching allocation here re-hydrates state that may have
-        // been wiped by 'decloud update' or backup restore — without
-        // requiring the operator to re-run 'decloud allocate' after every
-        // update.
-        //
-        // Each call is independent and non-fatal: failure logs a warning
-        // and falls through to whatever NodeMetadataService loaded from
-        // disk during its own InitializeAsync. NodeMetadataService runs
-        // first in DI startup, so the cache is already loaded by the time
-        // we get here — a successful orchestrator fetch overrides the
-        // cache values; a failed fetch leaves them intact.
+        // The orchestrator is authoritative; what is on disk is only a fallback. This also brings back
+        // what 'decloud update' or a restored backup wiped. Each call logs its own failure.
         await GetPerformanceEvaluationAsync(ct);
         await GetSchedulingConfigAsync(ct);
         await GetAllocationAsync(ct);
 
         _logger.LogInformation(
-            "OrchestratorClient initialized — wallet: {Wallet}, internet: {Internet}, " +
+            "State fetched from the orchestrator — wallet: {Wallet}, internet: {Internet}, " +
             "orchestrator: {Orchestrator}",
             _walletAddress, isInternetReachable, isOrchestratorReachable);
     }
@@ -881,7 +884,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
 
                     _logger.LogInformation(
                         "✓ Node registered: {NodeId}. " +
-                        "Run 'decloud evaluate' to benchmark and receive obligations.",
+                        "Run 'decloud evaluate' to be measured and receive obligations.",
                         _nodeId);
 
                     return RegistrationResult.Success(_nodeId, _apiKey);
