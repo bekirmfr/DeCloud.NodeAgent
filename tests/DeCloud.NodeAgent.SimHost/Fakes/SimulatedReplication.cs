@@ -6,7 +6,9 @@ using System.Text;
 using System.Text.Json;
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.State;
+using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
+using DeCloud.NodeAgent.Infrastructure.Services.Snapshots;
 using DeCloud.NodeAgent.Services;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Json;
@@ -31,7 +33,9 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 ///   3. The BlockStore VM's HTTP API on port 5090: says which blocks it holds.
 ///   4. The BlockStore VM of a VM's own node: asks the others which blocks they hold,
 ///      signs that a version is complete there, and leaves that with them.
-///   5. The DHT VM's HTTP API on port 8080: says which peers hold a block.
+///   5. Snapshots: the blocks are those of the VM's newest version. Every other block store
+///      has a copy at once, and signs for it itself.
+///   6. The DHT VM's HTTP API on port 8080: says which peers hold a block.
 ///
 /// The orchestrator accepts only a mesh address (10.20.x.x) from these VMs, so
 /// copies are confirmed only when Node:PublicIp is one.
@@ -42,7 +46,7 @@ namespace DeCloud.NodeAgent.SimHost.Fakes;
 /// the orchestrator knows, and Sim:BlockCopies invented peers that belong to no node;
 /// like the real one, it goes on naming a block store that has lost its blocks.
 /// </summary>
-public sealed class SimulatedReplication : BackgroundService
+public sealed class SimulatedReplication : BackgroundService, ISnapshotMaker
 {
     private const int DhtApiPort = 8080;   // fixed in the orchestrator's VmSchedulerService
     private const int BlockStoreApiPort = 5090;
@@ -194,6 +198,50 @@ public sealed class SimulatedReplication : BackgroundService
         return true;
     }
 
+    // One block more than there are different ones: real disks repeat
+    // content too, and a repeated block is stored only once.
+    private Dictionary<long, string> ChunksOf(string vmId, int version) => Enumerable.Range(0, _sim.VmDiskBlocks + 1).ToDictionary(
+        i => (long)i * BlockSizeKb * 1024,
+        i => FakeCid($"{vmId}/{version}/{i % _sim.VmDiskBlocks}"));
+
+    /// <summary>The lists of the snapshots taken here, by name. The other stores get theirs from <see cref="_copies"/>.</summary>
+    private readonly ConcurrentDictionary<string, byte[]> _snapshotLists = new();
+
+    public async Task<SnapshotWork> TakeAsync(VmInstance vm, string snapshotId, Action<SnapshotWork> report, CancellationToken ct)
+    {
+        report(new SnapshotWork { State = SnapshotWorkState.Working, BlocksDone = 1, BlocksTotal = _sim.VmDiskBlocks });
+        await Task.Delay(TimeSpan.FromSeconds(1), ct); // long enough to be seen
+        var version = _versions.TryGetValue(vm.VmId, out var current) ? current.Version : 1;
+        var list = Encoding.UTF8.GetBytes(string.Concat(ChunksOf(vm.VmId, version).OrderBy(c => c.Key).Select(c => $"{c.Key} {c.Value}\n")));
+        var name = LazysyncDaemon.ComputeCidV1(list);
+        _snapshotLists[name] = list;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        foreach (var store in _otherStores)
+            (await http.PostAsJsonAsync($"http://{store.Ip}:{BlockStoreApiPort}/whole/{snapshotId}", new { list }, ct)).EnsureSuccessStatusCode();
+        return new SnapshotWork
+        {
+            State = SnapshotWorkState.Ready, BlocksDone = _sim.VmDiskBlocks, BlocksTotal = _sim.VmDiskBlocks, TakenAt = DateTime.UtcNow, Lists = [name],
+        };
+    }
+
+    public Task BuildDiskAsync(VmInstance vm, SnapshotSource snapshot, Action<SnapshotWork> report, CancellationToken ct)
+    {
+        report(new SnapshotWork { State = SnapshotWorkState.Working, BlocksDone = 1, BlocksTotal = _sim.VmDiskBlocks });
+        return Task.Delay(TimeSpan.FromSeconds(1), ct);
+    }
+
+    /// <summary>This store got a whole copy of a snapshot, and says so.</summary>
+    private async Task<Copy> SignForAsync(string snapshotId, byte[] list)
+    {
+        var blocks = Encoding.UTF8.GetString(list).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split(' ')[1]).Distinct().Count();
+        var statement = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            vmId = snapshotId, version = 1, copies = 1, blocks, lists = new[] { LazysyncDaemon.ComputeCidV1(list) }, blockSizeKb = BlockSizeKb,
+            totalBytes = 0L, holders = new Dictionary<string, int> { [_blockStorePeerId] = blocks + 1 }, host = _blockStorePeerId, countedAt = DateTime.UtcNow,
+        });
+        return new Copy(statement, await SignAsync(statement, CancellationToken.None), [list]);
+    }
+
     private async Task ReportManifestsAsync(CancellationToken ct)
     {
         // The same VMs LazysyncDaemon would pick.
@@ -221,11 +269,6 @@ public sealed class SimulatedReplication : BackgroundService
             _readySince.TryAdd(vm.VmId, DateTime.UtcNow);
             if (DateTime.UtcNow - _readySince[vm.VmId] < TimeSpan.FromSeconds(_sim.FirstSyncSeconds)) continue;
 
-            // One block more than there are different ones: real disks repeat
-            // content too, and a repeated block is stored only once.
-            Dictionary<long, string> ChunksOf(int v) => Enumerable.Range(0, _sim.VmDiskBlocks + 1).ToDictionary(
-                i => (long)i * BlockSizeKb * 1024,
-                i => FakeCid($"{vm.VmId}/{v}/{i % _sim.VmDiskBlocks}"));
             Task<ManifestReceipt?> ReportAsync(int v, Dictionary<long, string> chunks) =>
                 _orchestrator.RegisterManifestAsync(
                     vm.VmId, rootCid: FakeCid($"{vm.VmId}/{v}"), version: v,
@@ -235,13 +278,13 @@ public sealed class SimulatedReplication : BackgroundService
                     replicationFactor: Math.Max(1, vm.Spec.ReplicationFactor), chunkMap: chunks, ct: ct);
 
             var version = _versions.GetValueOrDefault(vm.VmId).Version + 1;
-            var receipt = await ReportAsync(version, ChunksOf(version));
+            var receipt = await ReportAsync(version, ChunksOf(vm.VmId, version));
             if (receipt?.Version > version) // the VM was on another node before
             {
                 version = receipt.Version + 1;
-                receipt = await ReportAsync(version, ChunksOf(version));
+                receipt = await ReportAsync(version, ChunksOf(vm.VmId, version));
             }
-            _versions[vm.VmId] = (version, ChunksOf(version));
+            _versions[vm.VmId] = (version, ChunksOf(vm.VmId, version));
             Directory.CreateDirectory(Path.GetDirectoryName(state)!);
             await File.WriteAllTextAsync(state, "{}", ct);
             if (stopped && receipt != null) vm.StoppedVersion = version;
@@ -353,6 +396,18 @@ public sealed class SimulatedReplication : BackgroundService
             _copies[request.Url.Segments[^1]] = JsonSerializer.Deserialize<Copy>(request.InputStream, JsonOptions.Wire)!;
             return new { };
         }
+        if (request.Url.AbsolutePath.StartsWith("/whole/", StringComparison.Ordinal))
+        {
+            var list = JsonDocument.Parse(request.InputStream).RootElement.GetProperty("list").GetBytesFromBase64();
+            _copies[request.Url.Segments[^1]] = SignForAsync(request.Url.Segments[^1], list).GetAwaiter().GetResult();
+            return new { };
+        }
+        if (request.HttpMethod == "GET" && request.Url.AbsolutePath.StartsWith("/blocks/", StringComparison.Ordinal))
+        {
+            // Only the lists of snapshots are real, and only for whoever knows this store's login.
+            var token = StateAsync<BlockStoreObligationState>(ObligationRole.BlockStore, CancellationToken.None).GetAwaiter().GetResult()?.AuthToken;
+            return request.Headers["Authorization"] == $"Bearer {token}" ? _snapshotLists.GetValueOrDefault(request.Url.Segments[^1]) : null;
+        }
         if (request.Url.AbsolutePath != "/blocks/has") return null;
 
         var asked = JsonDocument.Parse(request.InputStream).RootElement.GetProperty("cids")
@@ -379,7 +434,7 @@ public sealed class SimulatedReplication : BackgroundService
                     if (answer(context.Request) is { } body)
                     {
                         context.Response.ContentType = "application/json";
-                        await context.Response.OutputStream.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(body), ct);
+                        await context.Response.OutputStream.WriteAsync(body as byte[] ?? JsonSerializer.SerializeToUtf8Bytes(body), ct);
                     }
                     else context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
                     context.Response.Close();
@@ -400,5 +455,5 @@ public sealed class SimulatedReplication : BackgroundService
     }
 
     private static string FakeCid(string content) =>
-        "bafkrei" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+        LazysyncDaemon.ComputeCidV1(Encoding.UTF8.GetBytes(content));
 }

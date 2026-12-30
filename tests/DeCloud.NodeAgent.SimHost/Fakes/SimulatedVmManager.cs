@@ -145,6 +145,9 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
             return VmOperationResult.Ok(vmId, VmStatus.Provisioning);
         });
 
+    // A simulated VM has no disk to exchange.
+    public Task<VmOperationResult> StartVmFromSnapshotAsync(string vmId, string snapshotId, CancellationToken ct = default) => StartVmAsync(vmId, ct);
+
     public Task<VmOperationResult> StartVmAsync(string vmId, VmSize size, CancellationToken ct = default)
         => Transition(vmId, vm =>
         {

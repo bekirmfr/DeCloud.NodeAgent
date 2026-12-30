@@ -456,7 +456,7 @@ public class CommandProcessorService : BackgroundService
         // migration); the migration must succeed regardless because the
         // manifest CIDs are the contract. See PHASE_I_FULL_DISK_REPLICATION.md
         // §3.3 / §5.
-        var isMigration = req.ChunkMap is { Count: > 0 };
+        var isMigration = req.ChunkMap is { Count: > 0 } || req.Snapshot != null;
         if (string.IsNullOrEmpty(req.BaseImageUrl) && !isMigration)
         {
             throw new InvalidOperationException(
@@ -493,7 +493,8 @@ public class CommandProcessorService : BackgroundService
             ReplicationFactor = req.ReplicationFactor,
             TargetNodeId = req.TargetNodeId,
             DiskRootCid = req.ManifestRootCid,
-            DiskChunkMap = req.ChunkMap
+            DiskChunkMap = req.ChunkMap,
+            Snapshot = req.Snapshot
         };
 
         // Local aliases so the duplicate-check, GPU-assignment and logging blocks
@@ -763,6 +764,8 @@ public class CommandProcessorService : BackgroundService
         _logger.LogInformation("Starting VM {VmId}", vmId);
         var result = doc.RootElement.TryGetProperty("Size", out var sizeJson) && sizeJson.ValueKind == JsonValueKind.Object
             ? await StartWithSizeAsync(manager, vmId, sizeJson.Deserialize<VmSize>(JsonOptions.Wire)!, ct)
+            : GetStringProperty(doc.RootElement, "SnapshotId", "snapshotId") is { Length: > 0 } snapshotId
+                ? await manager.StartVmFromSnapshotAsync(vmId, snapshotId, ct)
             : await manager.StartVmAsync(vmId, ct);
         if (!result.Success)
         {

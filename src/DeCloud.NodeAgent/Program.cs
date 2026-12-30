@@ -13,6 +13,7 @@ using DeCloud.NodeAgent.Infrastructure.Services.Upgrades;
 using DeCloud.NodeAgent.Infrastructure.Services.Auth;
 using DeCloud.NodeAgent.Infrastructure.Services.CloudInit;
 using DeCloud.NodeAgent.Infrastructure.Services.Exports;
+using DeCloud.NodeAgent.Infrastructure.Services.Snapshots;
 using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.NodeAgent.Infrastructure.Services.State;
 using DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
@@ -33,8 +34,16 @@ builder.Configuration.AddJsonFile(
 // (Kestrel config) stays plain HTTP for this machine and the VMs on its bridge.
 var agentTls = DeCloud.NodeAgent.Security.AgentTls.LoadOrCreate(builder.Configuration);
 builder.Services.AddSingleton(agentTls);
+// This machine's own tools (the decloud CLI) come through a socket only root can
+// open; 127.0.0.1 is trusted for nothing. See Security/AgentCallers.cs.
+DeCloud.NodeAgent.Security.LocalDoor.Prepare();
 builder.WebHost.ConfigureKestrel(kestrel =>
-    kestrel.ListenAnyIP(agentTls.Port, listen => listen.UseHttps(agentTls.Certificate)));
+{
+    kestrel.ListenAnyIP(agentTls.Port, listen => listen.UseHttps(agentTls.Certificate));
+    DeCloud.NodeAgent.Security.LocalDoor.Listen(kestrel);
+});
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<DeCloud.NodeAgent.Security.DashboardSignIn>();
 
 // Configuration
 builder.Services.Configure<LibvirtVmManagerOptions>(
@@ -375,6 +384,11 @@ builder.Services.AddSingleton<IVmImageMaker, VmImageMaker>();
 builder.Services.AddSingleton<VmExporter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<VmExporter>());
 
+// Snapshots of VMs that their owners keep in the block stores
+builder.Services.AddSingleton<ISnapshotMaker, SnapshotMaker>();
+builder.Services.AddSingleton<VmSnapshots>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<VmSnapshots>());
+
 // =====================================================
 // Security services for port validation and auditing
 // =====================================================
@@ -498,7 +512,8 @@ app.UseWebSockets(new WebSocketOptions
 {
     KeepAliveInterval = TimeSpan.FromSeconds(120)
 });
-// Who may call what: this machine, VMs on the bridge, or the orchestrator.
+// Who may call what: this machine's tools, VMs on the bridge, the orchestrator,
+// or the owner's browser on the web dashboard.
 // Runs after routing (so it knows the endpoint) and before static files, which
 // therefore serve this machine only. See Security/AgentCallers.cs.
 app.UseMiddleware<DeCloud.NodeAgent.Security.AgentCallerMiddleware>();

@@ -17,13 +17,66 @@ const S = {
 // ============================================================
 // Boot
 // ============================================================
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
     initScrollSpy();
+    const session = await get('/api/dashboard/session');
+    if (session && !session.signedIn) showSignIn(session);
     loadFast();
     loadFirewall();
     setInterval(loadFast, 10_000);
     setInterval(loadFirewall, 60_000);
 });
+
+// ============================================================
+// Sign-in with the wallet that owns this node
+// ============================================================
+// The node shows its data only to its owner. The owner proves it with one wallet
+// signature; the node wrote the text and checks the signature itself.
+function showSignIn(session) {
+    if ($('sign-in')) return;
+    const box = document.createElement('div');
+    box.id = 'sign-in';
+    box.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(10,11,15,.96);display:flex;' +
+        'align-items:center;justify-content:center;font-family:inherit;color:#f0f2f5';
+    box.innerHTML = '<div style="max-width:30rem;padding:2rem;text-align:center">' +
+        '<h2 style="margin:0 0 .75rem">DeCloud node dashboard</h2>' +
+        '<p id="sign-in-text" style="margin:0 0 1.25rem;line-height:1.5"></p>' +
+        '<button id="sign-in-button" style="padding:.7rem 1.4rem;border:0;border-radius:.5rem;background:#00d4aa;' +
+        'color:#0a0b0f;font-weight:600;cursor:pointer">Sign in with wallet</button>' +
+        '<p id="sign-in-note" style="margin:1rem 0 0;color:#ff7a7a;min-height:1.5em"></p></div>';
+    document.body.appendChild(box);
+    const say = (id, text) => { $(id).textContent = text; };
+    if (!session.owner) {
+        say('sign-in-text', 'This node has no owner wallet, so nobody can sign in here. Use "sudo decloud" on the node.');
+        $('sign-in-button').remove();
+        return;
+    }
+    say('sign-in-text', 'Sign in with the wallet that owns this node: ' + session.owner);
+    $('sign-in-button').addEventListener('click', async () => {
+        say('sign-in-note', '');
+        try {
+            if (!window.ethereum) throw new Error('No wallet found in this browser.');
+            const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+            const account = accounts.find(a => a.toLowerCase() === session.owner.toLowerCase());
+            if (!account) throw new Error('Switch your wallet to ' + session.owner + ' and try again.');
+            // A fresh text each time: the node accepts each one once.
+            const fresh = await (await fetch('/api/dashboard/session')).json();
+            const hex = '0x' + Array.from(new TextEncoder().encode(fresh.text), b => b.toString(16).padStart(2, '0')).join('');
+            const signature = await window.ethereum.request({ method: 'personal_sign', params: [hex, account] });
+            const r = await fetch('/api/dashboard/session', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ nonce: fresh.nonce, signature }),
+            });
+            if (!r.ok) throw new Error('The node did not accept the signature.');
+            box.remove();
+            loadFast();
+            loadFirewall();
+        } catch (e) {
+            say('sign-in-note', e?.message || 'Sign-in failed.');
+        }
+    });
+}
 
 // Keyboard: press C to collapse all collapsibles, X to expand all
 document.addEventListener('keydown', e => {
@@ -85,6 +138,14 @@ async function loadLogs() {
 async function get(url) {
     try {
         const r = await fetch(url);
+        // Refused: the sign-in ran out, or the node program started again.
+        if (r.status === 403 && !$('sign-in') && !get.asking) {
+            get.asking = true;
+            try {
+                const session = await (await fetch('/api/dashboard/session')).json();
+                if (!session.signedIn) showSignIn(session);
+            } finally { get.asking = false; }
+        }
         if (!r.ok) return null;
         return r.json();
     } catch { return null; }

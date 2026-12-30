@@ -20,7 +20,7 @@ namespace DeCloud.NodeAgent.Controllers;
 /// All data endpoints are under /api/dashboard/*.
 /// No authentication required — accessible at port 5100.
 /// </summary>
-[AllowCallers(AgentCaller.Local)]
+[AllowCallers(AgentCaller.Local | AgentCaller.Dashboard)]
 [ApiController]
 public class NodeDashboardController : ControllerBase
 {
@@ -91,6 +91,8 @@ public class NodeDashboardController : ControllerBase
     // Dashboard HTML — served at / and /dashboard
     // ==========================================================================
 
+    // The page itself holds no data, so a browser gets it before it has signed in.
+    [AllowCallers(AgentCaller.Local | AgentCaller.Dashboard | AgentCaller.Loopback)]
     [HttpGet("/")]
     [HttpGet("/dashboard")]
     public IActionResult GetDashboard()

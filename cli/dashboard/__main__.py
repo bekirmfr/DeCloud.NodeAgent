@@ -15,6 +15,7 @@ opening an empty dashboard.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from config import cfg
@@ -61,6 +62,17 @@ def main(argv: list[str] | None = None) -> int:
             "  • Set DECLOUD_NODE_URL=http://localhost:5100 (the most common case),\n"
             "  • or DECLOUD_URL+DECLOUD_TOKEN for orchestrator access,\n"
             "  • or pass --node / --url / --token on the command line.",
+            file=sys.stderr,
+        )
+        return 2
+
+    # This node's own program answers only root, through its socket.
+    from api.client import is_localhost
+    from api.node_agent import AGENT_SOCKET
+    if cfg.node_url and is_localhost(cfg.node_url) and not os.access(AGENT_SOCKET, os.W_OK):
+        print(
+            "Only root may talk to the node program on this machine.\n"
+            "Start the dashboard with:  sudo decloud dashboard",
             file=sys.stderr,
         )
         return 2
