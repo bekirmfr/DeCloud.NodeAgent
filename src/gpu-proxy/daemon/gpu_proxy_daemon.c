@@ -25,6 +25,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
+#include <poll.h>
 #include <pthread.h>
 #include <errno.h>
 #include <time.h>
@@ -478,6 +479,9 @@ typedef struct {
 /* Per-allocation tracking for memory quota enforcement */
 #define MAX_ALLOCS 4096
 
+/* Steps handed to the card that may not be finished yet */
+#define MAX_QUEUED 64
+
 typedef struct {
     uint64_t device_ptr;
     uint64_t size;
@@ -509,6 +513,16 @@ typedef struct {
     uint64_t  peak_memory;        /* High-water mark */
     uint64_t  total_alloc_bytes;  /* Cumulative allocation total */
     AllocSlot allocs[MAX_ALLOCS]; /* Track individual allocations */
+
+    /* Steps on their way, all on one stream; each has an event that marks its end.
+     * See "steps on their way" below. */
+    CUevent   step_end[MAX_QUEUED];
+    int       step_events;        /* the events exist */
+    uint32_t  steps_first;        /* index of the oldest */
+    uint32_t  steps_queued;
+    CUstream  steps_stream;
+    uint64_t  steps_turn_us;      /* when the oldest was first seen to be the next to finish */
+    uint64_t  steps_busy_us;      /* when the card began this row of steps */
 
     /* Metering / billing */
     uint64_t  connect_time_us;    /* Timestamp of connection start */
@@ -651,6 +665,10 @@ static void cleanup_connection(ConnectionCtx *ctx)
             cuModuleUnload(ctx->modules[i].module);
             ctx->modules[i].in_use = 0;
         }
+    }
+    if (ctx->step_events) {
+        for (int i = 0; i < MAX_QUEUED; i++) cuEventDestroy(ctx->step_end[i]);
+        ctx->step_events = 0;
     }
     /* Destroy cuBLAS handle before CUDA context */
     if (ctx->cublas_handle) {
@@ -1949,6 +1967,140 @@ static int handle_cache_config(int fd, const void *payload, uint32_t payload_len
  * Command handler — kernel launch
  * ================================================================ */
 
+/* ----------------------------------------------------------------
+ * Steps on their way
+ *
+ * The card gets steps of one stream back to back and keeps their order itself.
+ * Everything else (copies, clearing, another stream, an answer) waits until they
+ * are done, so it sees the same as if each step had been waited for.
+ * The time limit counts for each step: from the moment the one before it was
+ * seen to be done.
+ * ---------------------------------------------------------------- */
+
+static void steps_none_left(ConnectionCtx *ctx)
+{
+    ctx->steps_queued = 0;
+    ctx->kernel_time_us += now_us() - ctx->steps_busy_us;
+}
+
+/* The oldest step is over the limit. This prevents a single VM from monopolizing the GPU. */
+static void steps_timed_out(ConnectionCtx *ctx)
+{
+    LOG_ERR("CID %u: kernel TIMEOUT after %lu µs (limit=%lu µs)",
+            ctx->peer_cid, (unsigned long)(now_us() - ctx->steps_turn_us),
+            (unsigned long)g_kernel_timeout_us);
+    ctx->kernel_timeouts++;
+    steps_none_left(ctx);
+
+    if (g_in_forked_worker) {
+        /* Isolated worker: report the error, then terminate self.
+         * Process exit releases ONLY this tenant's context — co-tenants
+         * on the GPU are untouched (unlike a global cudaDeviceReset).
+         * Sent even if nobody waits for an answer yet: the guest reads it as the
+         * answer to its next command that waits. */
+        send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, CUDA_ERROR_LAUNCH_TIMEOUT, NULL, 0);
+        cleanup_connection(ctx);
+        close(ctx->fd);
+        _exit(GPU_EX_KERNEL_TIMEOUT);
+    }
+
+    /* Threaded (single-tenant legacy) path: global reset. */
+    ctx->late_error = CUDA_ERROR_LAUNCH_TIMEOUT;
+    if (ctx->cu_ctx) {
+        cuCtxSetCurrent(ctx->cu_ctx);
+        cudaDeviceReset();
+        cuCtxDestroy(ctx->cu_ctx);
+        ctx->cu_ctx = NULL;
+        ctx->step_events = 0;   /* gone with the context */
+    }
+}
+
+/* Take the finished steps off the row and check the time limit. Doesn't wait. */
+static void steps_progress(ConnectionCtx *ctx)
+{
+    while (ctx->steps_queued) {
+        CUresult cr = cuEventQuery(ctx->step_end[ctx->steps_first]);
+        if (cr == CUDA_ERROR_NOT_READY) {
+            if (now_us() - ctx->steps_turn_us >= g_kernel_timeout_us) steps_timed_out(ctx);
+            return;
+        }
+        if (cr != CUDA_SUCCESS) {   /* a step failed, and with it all after it */
+            if (!ctx->late_error) ctx->late_error = (int32_t)cr;
+            steps_none_left(ctx);
+            return;
+        }
+        ctx->steps_first = (ctx->steps_first + 1) % MAX_QUEUED;
+        ctx->steps_turn_us = now_us();
+        if (ctx->steps_queued == 1) steps_none_left(ctx);
+        else ctx->steps_queued--;
+    }
+}
+
+/* Wait until at least one more step is done.
+ * Most steps of an AI model end within microseconds, and even the shortest sleep costs
+ * far more than that. So look again at once at first, then sleep for an eighth of the
+ * time waited so far: a long step costs little processor time, and no step waits much
+ * longer than it runs. */
+static void steps_wait_one(ConnectionCtx *ctx)
+{
+    uint32_t before = ctx->steps_queued;
+    uint64_t t0 = now_us();
+    while (ctx->steps_queued && ctx->steps_queued == before) {
+        steps_progress(ctx);
+        uint64_t waited = now_us() - t0;
+        if (waited > 200 && ctx->steps_queued == before) {
+            uint64_t nap = waited / 8;
+            usleep(nap < 1000 ? (useconds_t)nap : 1000);
+        }
+    }
+}
+
+static void steps_wait(ConnectionCtx *ctx)
+{
+    while (ctx->steps_queued) steps_wait_one(ctx);
+}
+
+/* Mark the end of the step just handed to the card. */
+static CUresult steps_add(ConnectionCtx *ctx, CUstream stream, uint64_t started)
+{
+    CUresult cr;
+    if (!ctx->step_events) {
+        for (int i = 0; i < MAX_QUEUED; i++) {
+            cr = cuEventCreate(&ctx->step_end[i], CU_EVENT_DISABLE_TIMING);
+            if (cr != CUDA_SUCCESS) return cr;
+        }
+        ctx->step_events = 1;
+    }
+    cr = cuEventRecord(ctx->step_end[(ctx->steps_first + ctx->steps_queued) % MAX_QUEUED], stream);
+    if (cr != CUDA_SUCCESS) return cr;
+    if (ctx->steps_queued++ == 0) {
+        ctx->steps_stream = stream;
+        ctx->steps_turn_us = ctx->steps_busy_us = started;
+    }
+    return CUDA_SUCCESS;
+}
+
+/* Read from the guest and keep an eye on the steps meanwhile. A guest that sends half a
+ * message and stops must not escape the time limit. */
+static int read_watched(ConnectionCtx *ctx, void *buf, size_t len)
+{
+    size_t done = 0;
+    while (done < len) {
+        if (ctx->steps_queued) {
+            struct pollfd p = { .fd = ctx->fd, .events = POLLIN };
+            if (poll(&p, 1, 1) <= 0) {
+                steps_progress(ctx);
+                continue;
+            }
+        }
+        ssize_t n = read(ctx->fd, (char *)buf + done, len - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        done += n;
+    }
+    return 0;
+}
+
 /* Answer a launch, or keep its error for the next command that waits. */
 static int launch_answer(ConnectionCtx *ctx, int32_t status)
 {
@@ -2009,7 +2161,13 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
      * This sync remains as a safety net for multi-client scenarios and
      * legacy dual-channel mode (where it prevents cross-connection races). */
     {
-        cudaError_t sync_err = cudaDeviceSynchronize();
+        /* Only steps of this stream may be on their way, and the card keeps their order. */
+        CUstream stream = (CUstream)resolve_stream(ctx, req.stream_handle);
+        steps_progress(ctx);
+        while (ctx->steps_queued == MAX_QUEUED) steps_wait_one(ctx);
+        if (ctx->steps_queued && ctx->steps_stream != stream) steps_wait(ctx);
+
+        cudaError_t sync_err = ctx->steps_queued ? cudaSuccess : cudaDeviceSynchronize();
         if (sync_err != cudaSuccess) {
             LOG_ERR("CID %u: launch_kernel: pre-launch sync failed (err=%d)",
                     ctx->peer_cid, sync_err);
@@ -2085,77 +2243,18 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
 
     ctx->kernel_launches++;
 
-    /*
-     * Kernel timeout enforcement:
-     * After launching, synchronize with a timeout. If the kernel exceeds the
-     * configured limit, we reset the device to abort the runaway kernel.
-     * This prevents a single VM from monopolizing the GPU indefinitely.
-     */
+    /* With a time limit the step's end is watched. Without one (-t 0) nothing is. */
     if (cr == CUDA_SUCCESS && g_kernel_timeout_us > 0) {
-        /* Poll-based sync with timeout */
-        CUresult sync_cr;
-        uint64_t deadline = t0 + g_kernel_timeout_us;
-        int timed_out = 0;
-
-        while (1) {
-            sync_cr = cuStreamQuery(cu_stream ? cu_stream : 0);
-            if (sync_cr == CUDA_SUCCESS) break;
-            if (sync_cr != CUDA_ERROR_NOT_READY) {
-                cr = sync_cr;
-                break;
-            }
-            uint64_t now = now_us();
-            if (now >= deadline) {
-                timed_out = 1;
-                break;
-            }
-            /* Most steps of an AI model end within microseconds, and even the shortest
-             * sleep costs far more than that. So look again at once at first, then sleep
-             * for an eighth of the time waited so far: a long step costs little processor
-             * time, and no step waits much longer than it runs. */
-            uint64_t waited = now - t0;
-            if (waited > 200) {
-                uint64_t nap = waited / 8;
-                usleep(nap < 1000 ? (useconds_t)nap : 1000);
-            }
+        cr = steps_add(ctx, cu_stream, t0);
+        if (cr == CUDA_SUCCESS && !ctx->no_answer) {
+            steps_wait(ctx);
+            cr = (CUresult)ctx->late_error;
+            ctx->late_error = 0;
         }
-
-        if (timed_out) {
-            LOG_ERR("CID %u: kernel TIMEOUT after %lu µs (limit=%lu µs)",
-                    ctx->peer_cid,
-                    (unsigned long)(now_us() - t0),
-                    (unsigned long)g_kernel_timeout_us);
-            ctx->kernel_timeouts++;
-            cr = CUDA_ERROR_LAUNCH_TIMEOUT; /* 702 */
-
-            if (g_in_forked_worker) {
-                /* Isolated worker: report the error, then terminate self.
-                 * Process exit releases ONLY this tenant's context — co-tenants
-                 * on the GPU are untouched (unlike a global cudaDeviceReset). */
-                /* Sent even if no answer was asked for: the guest reads it as the answer
-                 * to its next command that waits. */
-                send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, (int32_t)cr, NULL, 0);
-                cleanup_connection(ctx);
-                close(ctx->fd);
-                _exit(GPU_EX_KERNEL_TIMEOUT);
-            }
-
-            /* Threaded (single-tenant legacy) path: global reset as before. */
-            if (ctx->cu_ctx) {
-                cuCtxSetCurrent(ctx->cu_ctx);
-                cudaDeviceReset();
-                cuCtxDestroy(ctx->cu_ctx);
-                ctx->cu_ctx = NULL;
-            }
-        }
-    } else if (cr == CUDA_SUCCESS && g_kernel_timeout_us == 0) {
-        /* No timeout — skip sync to allow async kernel pipelining.
-         * cuStreamSynchronize(cu_stream ? cu_stream : 0);
-         * Metering uses event-based timing if needed. */
     }
 
     uint64_t elapsed = now_us() - t0;
-    ctx->kernel_time_us += elapsed;
+    if (g_kernel_timeout_us == 0) ctx->kernel_time_us += elapsed;
 
     LOG_DBG("CID %u: cuLaunchKernel(func=0x%lx, grid=[%u,%u,%u], block=[%u,%u,%u]) "
             "-> %d (%lu µs)",
@@ -2526,7 +2625,7 @@ static void *connection_handler(void *arg)
 
         /* Read request header */
         GpuProxyHeader hdr;
-        if (read_exact(fd, &hdr, sizeof(hdr)) < 0) {
+        if (read_watched(ctx, &hdr, sizeof(hdr)) < 0) {
             LOG_DBG("CID %u: connection closed", cid);
             break;
         }
@@ -2553,7 +2652,7 @@ static void *connection_handler(void *arg)
                 }
                 buf = newbuf;
             }
-            if (read_exact(fd, buf, hdr.payload_len) < 0) {
+            if (read_watched(ctx, buf, hdr.payload_len) < 0) {
                 LOG_ERR("CID %u: failed to read payload", cid);
                 break;
             }
@@ -2570,6 +2669,7 @@ static void *connection_handler(void *arg)
 
         ctx->no_answer = hdr.cmd == GPU_CMD_LAUNCH_KERNEL && (hdr.flags & GPU_FLAG_NO_ANSWER);
         if (!ctx->no_answer) {
+            steps_wait(ctx);
             ctx->answers++;
             if (ctx->late_error && cmd_waits(hdr.cmd)) {
                 /* Not carried out: it may depend on the step that failed. */
@@ -2746,6 +2846,7 @@ static void *connection_handler(void *arg)
 
 done:
     free(buf);
+    steps_wait(ctx);
     cleanup_connection(ctx);
     quota_slot_release();          /* drop this connection from the VM total */
     close(fd);

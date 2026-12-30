@@ -75,6 +75,22 @@ static int customer() {
             if (!err) err = cudaDeviceSynchronize();
             out = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
         }
+        else if (w == "stall") {  // the same step, then half a message; answers with what the host says
+            busy<<<1, 256>>>((u32 *)ptr, n);
+            for (int fd = 3; fd < 256; fd++) {
+                sockaddr_in to{}; socklen_t len = sizeof to;
+                if (getpeername(fd, (sockaddr *)&to, &len) || to.sin_port != htons(atoi(getenv("DECLOUD_GPU_PROXY_PORT")))) continue;
+                GpuProxyHeader h{};
+                h.magic = GPU_PROXY_MAGIC;
+                timeval wait{10, 0};
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+                if (write(fd, &h, 4) == 4 && recv(fd, &h, sizeof h, MSG_WAITALL) == sizeof h) err = h.status;
+                printf("= %d %llu\n", err, out);
+                fflush(stdout);
+                _exit(0);
+            }
+            err = -4;  // no connection found
+        }
         printf("= %d %llu\n", err, out);
         fflush(stdout);
     }
@@ -253,6 +269,13 @@ int main(int argc, char **argv) {
         t = a.order("busy", m.out, rounds);
         check("a step over the time limit is stopped", t.err != 0, "it ran to the end, ms", t);
         check("the other customer keeps its memory and goes on", untouched(b, k.out, n) && !b.order("steal", k.out, n).err, "it was hit too", t);
+        usleep(3000000);
+        {
+            Customer c(A);
+            Answer q = c.order("alloc", 0, n);
+            if (!q.err) q = c.order("stall", q.out, rounds);
+            check("half a message doesn't hide a step from the time limit", q.err == cudaErrorLaunchTimeout, "not stopped", q);
+        }
         usleep(3000000);
         Customer again(A);
         Answer r = again.order("alloc", 0, limit * 9 / 10);

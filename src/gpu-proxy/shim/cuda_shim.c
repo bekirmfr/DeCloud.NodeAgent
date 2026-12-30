@@ -914,13 +914,22 @@ static int rpc_launch(const void *req_payload, uint32_t req_len)
     };
     pthread_mutex_lock(&g_conn_lock);
     int err = g_conn_fd < 0 ? -1 : send_message(g_conn_fd, &hdr, req_payload, req_len);
-    if (err < 0 && g_conn_fd >= 0) {
-        close(g_conn_fd);
-        g_conn_fd = -1;
-        g_initialized = 0;
+    if (err < 0) {
+        err = cudaErrorNoDevice;
+        if (g_conn_fd >= 0) {
+            /* The host has hung up. If it said why (a step took too long), pass that on. */
+            GpuProxyHeader last;
+            if (read_exact(g_conn_fd, &last, sizeof(last)) == 0 &&
+                last.magic == GPU_PROXY_MAGIC && last.status > 0)
+                err = last.status;
+            close(g_conn_fd);
+            g_conn_fd = -1;
+            g_initialized = 0;
+        }
+        g_last_error = (cudaError_t)err;
     }
     pthread_mutex_unlock(&g_conn_lock);
-    return err < 0 ? cudaErrorNoDevice : 0;
+    return err;
 }
 
 /*
