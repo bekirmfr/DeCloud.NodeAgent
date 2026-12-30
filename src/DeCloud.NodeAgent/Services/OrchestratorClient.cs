@@ -75,6 +75,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     private HashSet<string> _heldVmIds = new();
     public IReadOnlyCollection<string> HeldVmIds => _heldVmIds;
     public IReadOnlySet<string>? MovingVmIds { get; private set; }
+    public IReadOnlyDictionary<string, VmLines>? VmLines { get; private set; }
 
     public OrchestratorClient(
         HttpClient httpClient,
@@ -1087,6 +1088,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             BaseImageHash = v.BaseImageHash,
             StartedAt = v.CreatedAt,
             StoppedVersion = v.StoppedVersion,
+            Lines = v.Lines,
             Services = v.Services?.Select(s => new HeartbeatServiceInfo
             {
                 Name = s.Name,
@@ -1114,7 +1116,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             AgentTlsPort: _agentTls.Port,
             AgentTlsCertificate: _agentTls.CertificateBase64,
             SystemVmUpdatesWaiting: await _systemVmService.GetUpdatesWaitingAsync(ct),
-            CanChangeVmSize: true
+            CanChangeVmSize: true,
+            CanConnectVms: true
         );
     }
 
@@ -1233,6 +1236,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
                     await _vmManager.SetComplianceHoldAsync(releasedId, false, ct); // released
 
             MovingVmIds = (data.MovingVmIds ?? []).ToHashSet();
+            VmLines = data.VmLines;
 
             // ── Settings drift warning ─────────────────────────────────────────
             if (data.SettingsDrift is not null)

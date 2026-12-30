@@ -438,6 +438,12 @@ public interface IOrchestratorClient
     /// Null before the first one.
     /// </summary>
     IReadOnlySet<string>? MovingVmIds { get; }
+
+    /// <summary>
+    /// By VM id, the private lines that the VMs on this node are to have, from the latest
+    /// heartbeat response. Null before the first one, and with an older orchestrator.
+    /// </summary>
+    IReadOnlyDictionary<string, VmLines>? VmLines { get; }
 }
 
 /// <summary>

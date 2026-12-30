@@ -8,6 +8,7 @@ using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.NodeAgent.Infrastructure.Network;
 using DeCloud.NodeAgent.Infrastructure.Persistence;
 using DeCloud.NodeAgent.Infrastructure.Services;
+using DeCloud.NodeAgent.Infrastructure.Services.Lines;
 using DeCloud.NodeAgent.Infrastructure.Services.Auth;
 using DeCloud.NodeAgent.Infrastructure.Services.CloudInit;
 using DeCloud.NodeAgent.Infrastructure.Services.Exports;
@@ -343,6 +344,10 @@ builder.Services.AddHostedService<OrphanedPortCleanupService>();
 
 // Per-service VM readiness monitoring via qemu-guest-agent
 builder.Services.AddHostedService<VmReadinessMonitor>();
+
+// Private lines between VMs
+builder.Services.AddSingleton<IVmLineSetup, VmLineSetup>();
+builder.Services.AddHostedService<VmLineKeeper>();
 
 // Auto-start GPU proxy daemon on non-IOMMU nodes with GPUs
 builder.Services.AddHostedService<GpuProxyStartupService>();

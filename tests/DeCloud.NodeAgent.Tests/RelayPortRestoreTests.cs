@@ -85,7 +85,7 @@ public sealed class RelayPortRestoreTests : IDisposable
             new RelayNatNotification("relay-vm", RelayIp), token);
 
         Assert.IsType<OkObjectResult>(answer);
-        var expected = $"-t nat -A DECLOUD_PORT_FWD -p tcp --dport 40001 -j DNAT --to-destination {RelayIp}:40001";
+        var expected = $"-t nat -A DECLOUD_PORT_FWD -p tcp --dport 40001 -m addrtype --dst-type LOCAL -j DNAT --to-destination {RelayIp}:40001";
         for (var i = 0; i < 100 && !_iptables.Contains(expected); i++)
             await Task.Delay(50);
 

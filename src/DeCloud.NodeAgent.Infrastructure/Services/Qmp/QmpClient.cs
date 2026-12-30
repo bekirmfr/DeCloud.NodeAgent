@@ -1,6 +1,8 @@
 ﻿using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using Microsoft.Extensions.Logging;
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -22,6 +24,12 @@ public class QmpClient : IQmpClient
         _logger = logger;
     }
 
+    /// <summary>
+    /// One argument that arrives at the program unchanged. In a command line .NET takes backslashes as
+    /// they are, except in front of a quote. JSON has some elsewhere: "+" is sent as "\u002B".
+    /// </summary>
+    private static string Quoted(string json) => $"\"{Regex.Replace(json, "(\\\\*)\"", "$1$1\\\"")}\"";
+
     public async Task<JsonElement> SendAsync(
         string vmId, string execute, object? arguments = null, CancellationToken ct = default)
     {
@@ -29,8 +37,7 @@ public class QmpClient : IQmpClient
             ? $"{{\"execute\":\"{execute}\"}}"
             : $"{{\"execute\":\"{execute}\",\"arguments\":{JsonSerializer.Serialize(arguments)}}}";
 
-        var escaped = json.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        var args = $"qemu-monitor-command {vmId} --pretty \"{escaped}\"";
+        var args = $"qemu-monitor-command {vmId} --pretty {Quoted(json)}";
 
         var result = await _executor.ExecuteAsync("virsh", args, TimeSpan.FromSeconds(10), ct);
         if (!result.Success)
@@ -314,8 +321,7 @@ public class QmpClient : IQmpClient
             ? $"{{\"execute\":\"{execute}\"}}"
             : $"{{\"execute\":\"{execute}\",\"arguments\":{JsonSerializer.Serialize(arguments)}}}";
 
-        var escaped = json.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        var args = $"qemu-agent-command {vmId} \"{escaped}\"";
+        var args = $"qemu-agent-command {vmId} {Quoted(json)}";
 
         var result = await _executor.ExecuteAsync(
             "virsh", args, timeout ?? TimeSpan.FromSeconds(10), ct);
@@ -360,6 +366,32 @@ public class QmpClient : IQmpClient
         var count = ret.ValueKind == JsonValueKind.Number ? ret.GetInt32() : 0;
         _logger.LogDebug("VM {VmId}: thawed {Count} filesystem(s)", vmId, count);
         return count;
+    }
+
+    public async Task<(int ExitCode, string Output)> RunInGuestAsync(
+        string vmId, string script, TimeSpan timeout, CancellationToken ct = default)
+    {
+        // Encoded: the script then passes every quoting on its way.
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes("exec 2>&1\n" + script));
+        var started = await SendAgentAsync(vmId, "guest-exec", new Dictionary<string, object>
+        {
+            ["path"] = "/bin/sh",
+            ["arg"] = new[] { "-c", $"echo {encoded} | base64 -d | sh" },
+            ["capture-output"] = true,
+        }, ct: ct);
+        var pid = started.GetProperty("pid").GetInt64();
+
+        for (var waited = Stopwatch.StartNew(); ;)
+        {
+            await Task.Delay(waited.Elapsed < TimeSpan.FromSeconds(5) ? 300 : 3000, ct);
+            var status = await SendAgentAsync(vmId, "guest-exec-status", new { pid }, ct: ct);
+            if (status.GetProperty("exited").GetBoolean())
+                return (status.TryGetProperty("exitcode", out var code) ? code.GetInt32() : -1,
+                    status.TryGetProperty("out-data", out var output)
+                        ? Encoding.UTF8.GetString(Convert.FromBase64String(output.GetString() ?? "")) : "");
+            if (waited.Elapsed > timeout)
+                throw new TimeoutException($"A script in VM {vmId} was not done after {timeout}");
+        }
     }
 
     public async Task<bool> GuestAgentPingAsync(string vmId, CancellationToken ct = default)

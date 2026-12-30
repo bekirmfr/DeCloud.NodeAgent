@@ -6,7 +6,7 @@ namespace DeCloud.NodeAgent.Infrastructure.Services;
 
 /// <summary>
 /// Manages the pool of available ports for VM port mappings.
-/// Port range: 40000-65535 (25,535 ports available)
+/// Port range: 40000-65535 (25,536 ports available)
 ///
 /// Uses database-backed allocation to survive node restarts.
 /// </summary>
@@ -47,7 +47,11 @@ public class PortPoolManager : IPortPoolManager
 {
     private const int POOL_START = 40000;
     private const int POOL_END = 65535;
-    private const int TOTAL_PORTS = POOL_END - POOL_START + 1; // 25,535 ports
+    private const int TOTAL_PORTS = POOL_END - POOL_START + 1; // 25,536 ports
+
+    // Used by the node itself: the relay's tunnel and the node's own (appsettings.json).
+    private const int WIREGUARD_RELAY = 51820;
+    private const int WIREGUARD_NODE = 51821;
 
     private readonly PortMappingRepository _repository;
     private readonly ILogger<PortPoolManager> _logger;
@@ -74,18 +78,17 @@ public class PortPoolManager : IPortPoolManager
             // Get currently allocated ports
             var allocatedPorts = await GetOrRefreshAllocatedPortsAsync(ct);
 
-            // Find first available port in the pool
-            for (int port = POOL_START; port <= POOL_END; port++)
+            // Any free one, not the lowest: that is often one that was closed a moment ago, and
+            // whoever still calls it keeps being led to the VM that had it. A flow that never
+            // pauses (UDP) keeps its way, here and in the relay, also when the rules change.
+            var start = Random.Shared.Next(TOTAL_PORTS);
+            for (var i = 0; i < TOTAL_PORTS; i++)
             {
-                if (!allocatedPorts.Contains(port))
-                {
-                    _logger.LogDebug("Allocated port {Port} from pool", port);
+                var port = POOL_START + (start + i) % TOTAL_PORTS;
+                if (port is WIREGUARD_RELAY or WIREGUARD_NODE || !allocatedPorts.Add(port)) continue;
 
-                    // Add to cache
-                    allocatedPorts.Add(port);
-
-                    return port;
-                }
+                _logger.LogDebug("Allocated port {Port} from pool", port);
+                return port;
             }
 
             _logger.LogError(

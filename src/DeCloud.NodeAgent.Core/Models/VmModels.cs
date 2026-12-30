@@ -1,3 +1,4 @@
+using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
 
@@ -184,6 +185,8 @@ public class VmInstance
     /// made for a VM that is moving to another node. Not persisted: LazysyncDaemon knows it.
     /// </summary>
     public int? StoppedVersion { get; set; }
+    /// <summary>How the VM's private lines were when last looked at. Not persisted.</summary>
+    public VmLinesReport? Lines { get; set; }
     /// <summary>
     /// A second VM of a system VM's role, only during an update: the new one until it takes
     /// over, then the old one until the new one has proved healthy. It doesn't count as the
