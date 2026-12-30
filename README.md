@@ -187,7 +187,10 @@ sudo chown -R $USER:$USER /var/lib/decloud
 
 ## API Usage
 
-Once running, access the API at `http://localhost:5100`:
+Once running, the node program serves this machine through a socket that only root can open
+(`/run/decloud/agent.sock`). Port 5100 is for the VMs and the web dashboard; a call from
+`127.0.0.1` alone is trusted for nothing. The web dashboard at `http://localhost:5100` asks for
+a signature of the wallet that owns the node.
 
 ### Swagger UI
 Open `http://localhost:5100/swagger` in a browser.
@@ -196,16 +199,16 @@ Open `http://localhost:5100/swagger` in a browser.
 
 ```bash
 # Get node resources
-curl http://localhost:5100/api/node/resources
+sudo curl --unix-socket /run/decloud/agent.sock http://localhost/api/node/resources
 
 # Get resource snapshot
-curl http://localhost:5100/api/node/snapshot
+sudo curl --unix-socket /run/decloud/agent.sock http://localhost/api/node/snapshot
 
 # List VMs
-curl http://localhost:5100/api/vms
+sudo curl --unix-socket /run/decloud/agent.sock http://localhost/api/vms
 
 # Create a VM
-curl -X POST http://localhost:5100/api/vms \
+sudo curl --unix-socket /run/decloud/agent.sock -X POST http://localhost/api/vms \
   -H "Content-Type: application/json" \
   -d '{
     "name": "test-vm",
@@ -218,13 +221,13 @@ curl -X POST http://localhost:5100/api/vms \
   }'
 
 # Start a VM
-curl -X POST http://localhost:5100/api/vms/{vmId}/start
+sudo curl --unix-socket /run/decloud/agent.sock -X POST http://localhost/api/vms/{vmId}/start
 
 # Stop a VM
-curl -X POST http://localhost:5100/api/vms/{vmId}/stop
+sudo curl --unix-socket /run/decloud/agent.sock -X POST http://localhost/api/vms/{vmId}/stop
 
 # Delete a VM
-curl -X DELETE http://localhost:5100/api/vms/{vmId}
+sudo curl --unix-socket /run/decloud/agent.sock -X DELETE http://localhost/api/vms/{vmId}
 ```
 
 ## Testing Locally
@@ -245,7 +248,7 @@ qemu-img convert -O qcow2 \
 ### Create a Test VM via API
 
 ```bash
-curl -X POST http://localhost:5100/api/vms \
+sudo curl --unix-socket /run/decloud/agent.sock -X POST http://localhost/api/vms \
   -H "Content-Type: application/json" \
   -d '{
     "name": "test-vm",
@@ -262,7 +265,7 @@ curl -X POST http://localhost:5100/api/vms \
 
 ```bash
 # Get VNC port from VM info
-curl http://localhost:5100/api/vms/{vmId}
+sudo curl --unix-socket /run/decloud/agent.sock http://localhost/api/vms/{vmId}
 
 # Connect via VNC viewer
 vncviewer localhost:5900
