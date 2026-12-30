@@ -284,6 +284,10 @@ public class VmReadinessMonitor : BackgroundService
             return;
         }
 
+        // It just answered. Without this, a VM that took long to boot would be ready with an old
+        // sign of life, and VmHealthService could reset it before the ping at the end of the round.
+        if (agentPingService == null) vm.LastHeartbeat = DateTime.UtcNow;
+
         bool systemReady = systemService?.Status == ServiceStatus.Ready;
 
         foreach (var service in vm.Services)
