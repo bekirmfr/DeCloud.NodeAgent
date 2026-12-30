@@ -2,6 +2,7 @@
 # GPU lab, small checks: runs checks.cu directly on the card, then through GPU sharing.
 #   ./checks.sh                all checks: directly, shared, and shared as before June 2026
 #   ./checks.sh trace GROUP    one group, shared, with every call the sharing program got
+#   PATCHES=candidates/x.patch ./checks.sh    the same with a fix that is not in the program yet
 # Needs nvcc, g++, make and an NVIDIA card. No root, no downloads.
 # Uses its own copy of the sharing program on 127.0.0.1 with its own name, port, key and
 # folder, so a node agent on the same machine neither sees it nor is disturbed by it.
@@ -19,6 +20,9 @@ mkdir "$W/src" && cp -r daemon proto shim stubs Makefile "$W/src/" || exit 1
 # The key file has a fixed place that belongs to the node; the lab's copy looks in its own folder.
 sed -i "s#/var/lib/decloud/gpu-proxy-tokens#$W/tokens#" "$W/src/daemon/gpu_proxy_daemon.c"
 grep -q "$W/tokens" "$W/src/daemon/gpu_proxy_daemon.c" || { echo "The key file path has moved in the program"; exit 1; }
+for p in ${PATCHES:-}; do
+  echo "With $p"; patch -s -d "$W/src" -p1 <"lab/$p" || exit 1
+done
 CUDA=${CUDA_HOME:-/usr}; [ -d /usr/local/cuda/include ] && CUDA=${CUDA_HOME:-/usr/local/cuda}
 { make -C "$W/src" daemon CUDA_HOME="$CUDA" && make -C "$W/src" shim &&
   nvcc -O2 --allow-unsupported-compiler -cudart=shared -o "$W/checks" lab/checks.cu; } >"$W/build.log" 2>&1 ||
@@ -52,7 +56,8 @@ shared() { # way, server options...
   local key; key=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
   (umask 077; echo "$key lab 0 0" >"$W/tokens")
   # Its own process group: the program stops its whole group when it ends.
-  setsid stdbuf -oL "$W/gpu-lab-server" -p $PORT -T 127.0.0.1 "$@" >>"$W/server.log" 2>&1 &
+  # A core limit of 1 byte means no crash dump at all; WSL would write 250 MB for each.
+  setsid prlimit --core=1:1 stdbuf -oL "$W/gpu-lab-server" -p $PORT -T 127.0.0.1 "$@" >>"$W/server.log" 2>&1 &
   SERVER=$!
   for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done
   run "$way" env LD_LIBRARY_PATH="$W/guest" LD_PRELOAD="$W/guest/libcudart.so.12" \

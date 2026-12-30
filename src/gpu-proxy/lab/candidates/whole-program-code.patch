@@ -1,0 +1,30 @@
+diff --git a/shim/cuda_shim.c b/shim/cuda_shim.c
+index 67b047b..3e5cbca 100644
+--- a/shim/cuda_shim.c
++++ b/shim/cuda_shim.c
+@@ -889,17 +889,17 @@ int decloud_shared_rpc_call(uint8_t cmd,
+ 
+ static size_t get_fatbin_size(const void *fatbin_data)
+ {
++    /* struct { uint32_t magic; uint16_t version; uint16_t header_size; uint64_t size; }
++     * 'size' counts the data after the header. */
+     const uint8_t *p = (const uint8_t *)fatbin_data;
+     uint32_t magic;
++    uint16_t header_size;
++    uint64_t size;
+     memcpy(&magic, p, 4);
+-    if (magic != FATBIN_MAGIC) {
+-        uint64_t size;
+-        memcpy(&size, p + 8, sizeof(size));
+-        return (size_t)size;
+-    }
+-    uint64_t total_size;
+-    memcpy(&total_size, p + 8, sizeof(total_size));
+-    return (size_t)total_size;
++    memcpy(&header_size, p + 6, 2);
++    memcpy(&size, p + 8, 8);
++    if (magic == FATBIN_MAGIC && size > 0) size += header_size;
++    return (size_t)size;
+ }
+ 
+ void **__cudaRegisterFatBinary(void *fatCubin)
