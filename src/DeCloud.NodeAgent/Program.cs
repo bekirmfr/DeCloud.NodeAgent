@@ -94,6 +94,7 @@ builder.Services.AddHttpClient<OrchestratorClient>()
 // Not through TimeBySizeHandler, which holds whole answers in memory.
 builder.Services.AddHttpClient<NetworkSpeedTest>(client => client.Timeout = Timeout.InfiniteTimeSpan);
 builder.Services.AddHttpClient<ProcessorTest>(client => client.Timeout = Timeout.InfiniteTimeSpan);
+builder.Services.AddHttpClient<InternetCheck>();
 
 // HttpClient for VM proxy (used by InternalProxyController and GenericProxyController)
 // Both controllers share this named HttpClient for proxying to VMs
