@@ -76,7 +76,7 @@ public sealed class DataDiskTests : IDisposable
             }),
             _repository,
             node.Object,
-            _obligations.Object,
+            _obligations.Object, new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
             new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
     }

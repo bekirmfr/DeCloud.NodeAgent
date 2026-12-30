@@ -412,6 +412,18 @@ public interface IOrchestratorClient
     Task SendBlockListAsync(byte[] list, CancellationToken ct = default);
 
     /// <summary>
+    /// Who has to be able to open the copies of a VM. Null if the orchestrator doesn't want them
+    /// encrypted, as one of an earlier release. Throws if it can't be asked.
+    /// </summary>
+    Task<CopyLocks?> GetCopyLocksAsync(string vmId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Has the key of a VM's copies opened, to rebuild the VM on this node. Null if the
+    /// orchestrator can't do that and waits for the VM's owner.
+    /// </summary>
+    Task<CopyKey?> OpenCopyKeyAsync(string vmId, LockedCopyKey locked, CancellationToken ct = default);
+
+    /// <summary>
     /// Fetch ingress public URLs for all VMs on this node from the orchestrator.
     /// Endpoint: GET /api/nodes/me/vm-ingress
     ///

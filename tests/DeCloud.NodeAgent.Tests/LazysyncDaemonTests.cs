@@ -5,6 +5,7 @@ using DeCloud.NodeAgent.Core.Interfaces.Qmp;
 using DeCloud.NodeAgent.Core.Interfaces.State;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Libvirt;
+using DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 using DeCloud.NodeAgent.Services;
 using DeCloud.Shared.Enums;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -68,7 +69,7 @@ public class LazysyncDaemonTests
             var daemon = Daemon(Mock.Of<IOrchestratorClient>(), new HttpClient(new FullStore()));
 
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => daemon.PushBlocksAsync(
-                "vm", disk, new() { (0, "bafkreiaaaaaaaaaaaaaaaa") }, "http://store", manifestVersion: 2, default));
+                "vm", disk, new() { (0, "bafkreiaaaaaaaaaaaaaaaa") }, null, "http://store", manifestVersion: 2, default));
 
             Assert.Contains("507", error.Message);
         }
@@ -92,7 +93,7 @@ public class LazysyncDaemonTests
             // At the last sync the first three blocks had content, the fourth never did.
             var state = new LazysyncState { Chunks = new() { [0] = "old", [1 << 20] = "old", [2 << 20] = "old" } };
 
-            var (changed, zeroed, totalBytes) = await LazysyncDaemon.ScanChunksAsync(disk, state, lost: ["old"], default);
+            var (changed, zeroed, totalBytes) = await LazysyncDaemon.ScanChunksAsync(disk, state, lost: ["old"], cipher: null, new(), default);
 
             Assert.Equal(0, Assert.Single(changed).Offset);
             Assert.Equal(new long[] { 1 << 20, 2 << 20 }, zeroed);
@@ -355,7 +356,7 @@ public class LazysyncDaemonTests
 
     private static LazysyncDaemon Daemon(IOrchestratorClient orchestrator, HttpClient blockStore, string storage = "") => new(
         null!, null!, orchestrator, Options.Create(new LibvirtVmManagerOptions { VmStoragePath = storage }),
-        Mock.Of<IObligationStateService>(), blockStore, NullLogger<LazysyncDaemon>.Instance)
+        Mock.Of<IObligationStateService>(), new CopyKeys(orchestrator), blockStore, NullLogger<LazysyncDaemon>.Instance)
     {
         FrozenDiskSocket = Path.Combine(storage, "disk.sock"),
     };

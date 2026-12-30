@@ -1489,6 +1489,25 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         response.EnsureSuccessStatusCode();
     }
 
+    /// <inheritdoc/>
+    public async Task<CopyLocks?> GetCopyLocksAsync(string vmId, CancellationToken ct = default)
+    {
+        using var response = await _httpClient.GetAsync($"/api/nodes/me/vms/{Uri.EscapeDataString(vmId)}/copy-locks", ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CopyLocks>(JsonOptions.Wire, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<CopyKey?> OpenCopyKeyAsync(string vmId, LockedCopyKey locked, CancellationToken ct = default)
+    {
+        using var response = await _httpClient.PostAsJsonAsync(
+            $"/api/nodes/me/vms/{Uri.EscapeDataString(vmId)}/copy-key", locked, JsonOptions.Wire, ct);
+        if (response.StatusCode == HttpStatusCode.Accepted) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CopyKey>(JsonOptions.Wire, ct);
+    }
+
     /// <summary>
     /// Get supported VM images
     /// </summary>

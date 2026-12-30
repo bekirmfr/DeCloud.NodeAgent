@@ -31,6 +31,7 @@ public class LibvirtVmManager : IVmManager
 {
     private readonly INodeStateService _nodeState;
     private readonly IObligationStateService _obligationState;
+    private readonly Lazy<IOrchestratorClient> _orchestrator;
     private readonly ICommandExecutor _executor;
     private readonly IImageManager _imageManager;
     private readonly ICloudInitCleaner _cloudInitCleaner;
@@ -72,6 +73,7 @@ public class LibvirtVmManager : IVmManager
         VmRepository repository,
         INodeStateService nodeState,
         IObligationStateService obligationState,
+        Lazy<IOrchestratorClient> orchestrator, // which itself needs the VMs
         GpuProxyService gpuProxy,
         ILogger<LibvirtVmManager> logger)
     {
@@ -80,6 +82,7 @@ public class LibvirtVmManager : IVmManager
         _cloudInitCleaner = cloudInitCleaner;
         _nodeState = nodeState;
         _obligationState = obligationState;
+        _orchestrator = orchestrator;
         _gpuProxy = gpuProxy;
         _logger = logger;
         _options = options.Value;
@@ -1163,7 +1166,9 @@ public class LibvirtVmManager : IVmManager
     ///      local blockstore (port 5090). The blockstore bitswap-fetches
     ///      from DHT providers automatically when the block is not cached
     ///      locally.
-    ///   3. Write the returned bytes at the correct offset in the raw file.
+    ///   3. Open the block if it is encrypted, and write it at the correct offset in the raw
+    ///      file. The orchestrator opens the keys, or the VM's owner. Blocks whose key isn't
+    ///      open yet are left for later.
     ///   4. Convert raw → qcow2 (skipping zero regions for sparseness).
     ///   5. Delete the temp raw file.
     ///
@@ -1220,34 +1225,57 @@ public class LibvirtVmManager : IVmManager
                 if (string.IsNullOrEmpty(blockstoreAddr))
                     throw new Exception("No local BlockStore VM running — cannot reconstruct disk");
 
-                foreach (var (offset, cid) in chunkMap.OrderBy(kv => kv.Key))
+                var keys = new CopyKeyRing(ownerId, _orchestrator.Value, _logger);
+                var locks = await keys.LockedForAsync(ct);
+                // What the first copy round finds: only blocks that change here are sent again.
+                var known = new NodeAgent.Services.LazysyncState { Chunks = new(chunkMap), LockedFor = locks == null ? null : CopyKeys.NameOf(locks) };
+                for (var left = chunkMap.OrderBy(kv => kv.Key).ToList(); left.Count > 0;)
                 {
-                    ct.ThrowIfCancellationRequested();
-
-                    // ?owner= causes the blockstore to index this CID under the VM's
-                    // owner file on receipt, making it visible to /owners/{vmId} queries
-                    // and the pre-flight check on subsequent migrations.
-                    var url = $"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}?owner={Uri.EscapeDataString(ownerId)}";
-                    HttpResponseMessage response;
-                    try
+                    var locked = new List<KeyValuePair<long, string>>();
+                    foreach (var (offset, cid) in left)
                     {
-                        response = await http.GetAsync(url, ct);
+                        ct.ThrowIfCancellationRequested();
+
+                        // ?owner= causes the blockstore to index this CID under the VM's
+                        // owner file on receipt, making it visible to /owners/{vmId} queries
+                        // and the pre-flight check on subsequent migrations.
+                        var url = $"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}?owner={Uri.EscapeDataString(ownerId)}";
+                        HttpResponseMessage response;
+                        try
+                        {
+                            response = await http.GetAsync(url, ct);
+                        }
+                        catch (Exception ex)
+                        {
+                            throw new Exception(
+                                $"Block fetch failed for CID {cid[..12]}: {ex.Message}", ex);
+                        }
+
+                        if (!response.IsSuccessStatusCode)
+                            throw new Exception(
+                                $"BlockStore returned {response.StatusCode} for CID {cid[..12]}");
+
+                        var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                        if (CopyCipher.LocksOf(bytes) is { } copyLocks)
+                        {
+                            if (await keys.OpenAsync(copyLocks, ct) is not { } key)
+                            {
+                                locked.Add(new(offset, cid));
+                                continue;
+                            }
+                            bytes = CopyCipher.Decrypt(bytes, key.Key);
+                            // The others are replaced, by blocks that everybody who should can open.
+                            if (!key.ByOwner && (copyLocks.Owner != null || locks?.Owner == null))
+                                known.Prints[offset] = NodeAgent.Services.LazysyncDaemon.ComputeCidV1(bytes);
+                        }
+
+                        raw.Seek(offset, SeekOrigin.Begin);
+                        await raw.WriteAsync(bytes, ct);
                     }
-                    catch (Exception ex)
-                    {
-                        throw new Exception(
-                            $"Block fetch failed for CID {cid[..12]}: {ex.Message}", ex);
-                    }
-
-                    if (!response.IsSuccessStatusCode)
-                        throw new Exception(
-                            $"BlockStore returned {response.StatusCode} for CID {cid[..12]}");
-
-                    var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-
-                    raw.Seek(offset, SeekOrigin.Begin);
-                    await raw.WriteAsync(bytes, ct);
+                    left = locked;
+                    if (left.Count > 0) await keys.UntilOneOpensAsync(ct);
                 }
+                await known.SaveAsync(Path.Combine(Path.GetDirectoryName(diskPath)!, "lazysync.json"));
             } // FileStream disposed — file is flushed
 
             // ── Step 4: Convert raw → qcow2 ─────────────────────────────────
