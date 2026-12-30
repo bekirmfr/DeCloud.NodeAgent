@@ -91,6 +91,7 @@ static void padded_copy(const char *name, size_t rows, size_t width) {
     unsigned char *d, *e;
     OK(cudaMalloc(&d, rows * gap2)); OK(cudaMalloc(&e, rows * gap1));
     OK(cudaMemset(d, 0xEE, rows * gap2)); OK(cudaMemset(e, 0xEE, rows * gap1));
+    OK(cudaDeviceSynchronize());  // clearing goes on after the call returns, and the copies use another stream
     cudaStream_t s; OK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
     OK(cudaMemcpy2DAsync(d, gap2, in.data(), gap1, width, rows, cudaMemcpyHostToDevice, s));
     OK(cudaMemcpy2DAsync(e, gap1, d, gap2, width, rows, cudaMemcpyDeviceToDevice, s));
