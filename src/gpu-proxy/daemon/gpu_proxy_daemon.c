@@ -172,12 +172,10 @@ static void quota_slot_release(void)
 }
 
 /* Sum live allocations for a vm_id. Self-healing: clears slots whose owning
- * PID is dead (kill(pid,0) == ESRCH). Caller must hold no lock; we take it. */
-static uint64_t quota_vm_total(const char *vm_id)
+ * PID is dead (kill(pid,0) == ESRCH). Caller must hold the lock. */
+static uint64_t quota_vm_total_locked(const char *vm_id)
 {
-    if (!g_quota_slots) return 0;
     uint64_t total = 0;
-    quota_lock();
     for (int i = 0; i < MAX_QUOTA_SLOTS; i++) {
         if (g_quota_slots[i].pid == 0) continue;
         /* Reap dead owners: a SIGKILL'd worker left its slot behind. */
@@ -188,8 +186,41 @@ static uint64_t quota_vm_total(const char *vm_id)
         if (strncmp(g_quota_slots[i].vm_id, vm_id, sizeof(g_quota_slots[i].vm_id)) == 0)
             total += g_quota_slots[i].allocated;
     }
+    return total;
+}
+
+static uint64_t quota_vm_total(const char *vm_id)
+{
+    if (!g_quota_slots) return 0;
+    quota_lock();
+    uint64_t total = quota_vm_total_locked(vm_id);
     quota_unlock();
     return total;
+}
+
+/* Count size bytes for this connection, if the VM's total stays within limit
+ * (0 = unlimited). Checking and counting happen under one lock, so requests made
+ * at the same moment can't all see the same free room. Returns 1 if counted.
+ * Without a ledger slot a limit can't be enforced, so the answer is then no. */
+static int quota_reserve(const char *vm_id, uint64_t limit, uint64_t size, uint64_t *used)
+{
+    *used = 0;
+    if (!g_quota_slots || g_my_quota_slot < 0) return limit == 0;
+    quota_lock();
+    *used = quota_vm_total_locked(vm_id);
+    int ok = limit == 0 || (*used <= limit && size <= limit - *used);
+    if (ok) g_quota_slots[g_my_quota_slot].allocated += size;
+    quota_unlock();
+    return ok;
+}
+
+static void quota_give_back(uint64_t size)
+{
+    if (!g_quota_slots || g_my_quota_slot < 0) return;
+    quota_lock();
+    uint64_t *held = &g_quota_slots[g_my_quota_slot].allocated;
+    *held = *held >= size ? *held - size : 0;
+    quota_unlock();
 }
 
 static void *connection_handler(void *arg);  /* defined later in file */
@@ -329,7 +360,7 @@ static int validate_token(const uint8_t *token, char *vm_id_out, size_t vm_id_si
 /* Resolve a vsock guest CID → vm_id + quota from the registry.
  * vsock connections carry no token; the guest's source CID (peer.svm_cid,
  * captured at accept) is authoritative. Returns 1 and fills outputs on match,
- * 0 if the CID isn't registered (treated as unlimited/unknown). */
+ * 0 if the CID isn't registered (the connection is then refused). */
 static int resolve_cid(unsigned int cid, char *vm_id_out, size_t vm_id_size,
                        uint64_t *quota_out)
 {
@@ -454,6 +485,7 @@ typedef struct {
 
 typedef struct {
     int          is_tcp;
+    int          logged_in;      /* HELLO accepted; nothing else is served before */
     char         vm_id[64];
     int          fd;
     unsigned int peer_cid;
@@ -649,8 +681,8 @@ static int handle_hello(ConnectionCtx *ctx, const void *payload, uint32_t len)
         char vm_id[64] = {0};
         uint64_t vm_quota = 0;
         int tok_result = validate_token(req.auth_token, vm_id, sizeof(vm_id), &vm_quota);
-        if (tok_result < 0) {
-            LOG_ERR("TCP connection rejected: invalid auth token (PID %u)", req.pid);
+        if (tok_result != 1) {   /* no token (0) is no more welcome than a wrong one (-1) */
+            LOG_ERR("TCP connection rejected: missing or invalid auth token (PID %u)", req.pid);
             send_response(ctx->fd, GPU_CMD_HELLO, -1, NULL, 0);
             return -1; /* Triggers disconnect */
         }
@@ -735,10 +767,14 @@ static int handle_hello(ConnectionCtx *ctx, const void *payload, uint32_t len)
             }
             g_my_quota_slot = quota_slot_claim(ctx->vm_id);
         } else {
-            LOG_INFO("vsock CID %u: no registry match — no quota (unlimited)",
-                     ctx->peer_cid);
+            LOG_ERR("vsock CID %u: not a VM with a GPU on this node — rejecting",
+                    ctx->peer_cid);
+            send_response(ctx->fd, GPU_CMD_HELLO, -1, NULL, 0);
+            return -1;
         }
     }
+
+    ctx->logged_in = 1;
 
     int count = 0;
     cudaError_t err = cudaGetDeviceCount(&count);
@@ -832,22 +868,17 @@ static int handle_malloc(ConnectionCtx *ctx, const void *payload, uint32_t len)
     memcpy(&req, payload, sizeof(req));
 
     /* Enforce memory quota — across ALL of this VM's connections, not just
-     * this one. quota_vm_total sums live slots for ctx->vm_id (self-healing:
-     * dead workers' slots are reaped while summing). ctx->memory_quota is the
-     * per-connection post-overhead usable ceiling; using it as the VM ceiling
-     * is conservative (see patch header). */
-    if (ctx->memory_quota > 0) {
-        uint64_t vm_used = quota_vm_total(ctx->vm_id);
-        if (vm_used + req.size > ctx->memory_quota) {
-            LOG_ERR("CID %u VM %s: cudaMalloc(%lu) DENIED — would exceed VM quota "
-                    "(vm_used %lu + %lu > %lu)",
-                    ctx->peer_cid, ctx->vm_id, (unsigned long)req.size,
-                    (unsigned long)vm_used,
-                    (unsigned long)req.size,
-                    (unsigned long)ctx->memory_quota);
-            /* cudaErrorMemoryAllocation = 2 */
-            return send_response(ctx->fd, GPU_CMD_MALLOC, 2, NULL, 0);
-        }
+     * this one. ctx->memory_quota is the per-connection post-overhead usable
+     * ceiling; using it as the VM ceiling is conservative. */
+    uint64_t vm_used;
+    if (!quota_reserve(ctx->vm_id, ctx->memory_quota, req.size, &vm_used)) {
+        LOG_ERR("CID %u VM %s: cudaMalloc(%lu) DENIED — would exceed VM quota "
+                "(vm_used %lu + %lu > %lu)",
+                ctx->peer_cid, ctx->vm_id, (unsigned long)req.size,
+                (unsigned long)vm_used,
+                (unsigned long)req.size,
+                (unsigned long)ctx->memory_quota);
+        return send_response(ctx->fd, GPU_CMD_MALLOC, cudaErrorMemoryAllocation, NULL, 0);
     }
 
     void *devptr = NULL;
@@ -855,19 +886,14 @@ static int handle_malloc(ConnectionCtx *ctx, const void *payload, uint32_t len)
 
     LOG_DBG("cudaMalloc(%lu) -> %p (err=%d)", (unsigned long)req.size, devptr, err);
 
-    if (err == cudaSuccess) {
+    if (err != cudaSuccess) {
+        quota_give_back(req.size);
+    } else {
         /* Track allocation (per-connection, for stats) */
         ctx->memory_allocated += req.size;
         ctx->total_alloc_bytes += req.size;
         if (ctx->memory_allocated > ctx->peak_memory)
             ctx->peak_memory = ctx->memory_allocated;
-
-        /* Update this connection's shared-ledger slot (per-VM enforcement). */
-        if (g_quota_slots && g_my_quota_slot >= 0) {
-            quota_lock();
-            g_quota_slots[g_my_quota_slot].allocated += req.size;
-            quota_unlock();
-        }
 
         /* Record in alloc table for cleanup */
         for (int i = 0; i < MAX_ALLOCS; i++) {
@@ -922,15 +948,7 @@ static int handle_free(ConnectionCtx *ctx, const void *payload, uint32_t len)
         else                              ctx->memory_allocated = 0;
         ctx->allocs[slot].in_use = 0;
 
-        /* Return freed bytes to the shared per-VM ledger. */
-        if (g_quota_slots && g_my_quota_slot >= 0) {
-            quota_lock();
-            if (g_quota_slots[g_my_quota_slot].allocated >= sz)
-                g_quota_slots[g_my_quota_slot].allocated -= sz;
-            else
-                g_quota_slots[g_my_quota_slot].allocated = 0;
-            quota_unlock();
-        }
+        quota_give_back(sz);
     }
 
     return send_response(ctx->fd, GPU_CMD_FREE, (int32_t)err, NULL, 0);
@@ -2506,6 +2524,15 @@ static void *connection_handler(void *arg)
                 LOG_ERR("CID %u: failed to read payload", cid);
                 break;
             }
+        }
+
+        /* Login comes first and only once: it decides who this is and what the
+         * limits are, so it can't be skipped or changed afterwards. */
+        if ((hdr.cmd == GPU_CMD_HELLO) == ctx->logged_in) {
+            LOG_ERR("CID %u: command 0x%02x %s login — disconnecting", cid, hdr.cmd,
+                    ctx->logged_in ? "is a second" : "before");
+            send_response(fd, hdr.cmd, -1, NULL, 0);
+            break;
         }
 
         /* Dispatch */

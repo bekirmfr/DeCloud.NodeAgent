@@ -4,8 +4,10 @@
 // The one that gives the orders never uses the card. Prints "PASS name" or "FAIL name: why".
 #include <cuda_runtime.h>
 #include <fcntl.h>
+#include <arpa/inet.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <chrono>
@@ -14,6 +16,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "../proto/gpu_proxy_proto.h"
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -119,6 +122,39 @@ struct Customer {
     }
     ~Customer() { end(); }
 };
+// A program of a customer who doesn't use our guest library and sends what it likes.
+struct Raw {
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    Raw() {
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(atoi(getenv("DECLOUD_GPU_PROXY_PORT")));
+        inet_aton(getenv("DECLOUD_GPU_PROXY_HOST"), &to.sin_addr);
+        timeval wait{25, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+        if (connect(fd, (sockaddr *)&to, sizeof to)) perror("connect");
+    }
+    ~Raw() { close(fd); }
+    Answer send(int cmd, const void *data, u32 size) {  // -2: the connection was closed
+        GpuProxyHeader h{};
+        h.magic = GPU_PROXY_MAGIC; h.version = GPU_PROXY_VERSION; h.cmd = cmd; h.payload_len = size;
+        std::string m((char *)&h, sizeof h); m.append((const char *)data, size);
+        if (write(fd, m.data(), m.size()) != (ssize_t)m.size()) return {-2, 0};
+        if (recv(fd, &h, sizeof h, MSG_WAITALL) != sizeof h) return {-2, 0};
+        std::string body(h.payload_len, 0);
+        if (body.size() && recv(fd, &body[0], body.size(), MSG_WAITALL) != (ssize_t)body.size()) return {-2, 0};
+        Answer a{h.status, 0};
+        memcpy(&a.out, body.data(), body.size() < 8 ? body.size() : 8);
+        return a;
+    }
+    Answer hello(const char *key) {
+        GpuHelloRequest q{};
+        q.shim_version = GPU_PROXY_VERSION;
+        for (int i = 0; i < GPU_PROXY_TOKEN_LEN; i++) sscanf(key + 2 * i, "%2hhx", &q.auth_token[i]);
+        return send(GPU_CMD_HELLO, &q, sizeof q);
+    }
+    Answer alloc(u64 size) { GpuMallocRequest q{}; q.size = size; return send(GPU_CMD_MALLOC, &q, sizeof q); }
+};
 static int failures = 0;
 static void check(const char *name, bool ok, const char *why, Answer a) {
     if (ok) printf("PASS %s\n", name);
@@ -166,6 +202,15 @@ int main(int argc, char **argv) {
         check("a wrong key gets no card", r.err != 0, "it got memory", r);
         r = none.order("alloc", 0, n);
         check("no key gets no card", r.err != 0, "it got memory", r);
+        { Raw x; r = x.alloc(n); check("nothing works before the login", r.err != 0, "it got memory", r); }
+        {
+            Raw x;
+            Answer in = x.hello(A), first = x.alloc(limit * 6 / 10);
+            check("a login with the right key works", !in.err && !first.err, "refused", in.err ? in : first);
+            x.hello(std::string(64, '0').c_str());
+            r = x.alloc(limit * 6 / 10);
+            check("a second login doesn't lift the limit", r.err != 0, "it got more", r);
+        }
     }
     {   // The memory limit is for the whole customer, not for each program
         const u64 part = limit * 6 / 10;
@@ -202,6 +247,8 @@ int main(int argc, char **argv) {
         b.order("hide", k.out, n);
         u64 rounds = 20000000; Answer t = a.order("busy", m.out, rounds);
         while (!t.err && t.out < 100 && rounds < (1ull << 40)) { rounds *= 4; t = a.order("busy", m.out, rounds); }
+        // The card gets faster while it warms up, so measure again close to the limit.
+        for (int i = 0; i < 3 && !t.err && t.out; i++) { rounds = rounds * 600 / t.out; t = a.order("busy", m.out, rounds); }
         if (!t.err && t.out) rounds = rounds * 2500 / t.out;  // about 2.5 seconds
         t = a.order("busy", m.out, rounds);
         check("a step over the time limit is stopped", t.err != 0, "it ran to the end, ms", t);
