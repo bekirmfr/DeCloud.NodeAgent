@@ -467,6 +467,15 @@ public interface IOrchestratorClient
     /// heartbeat response. Null before the first one, and with an older orchestrator.
     /// </summary>
     IReadOnlyDictionary<string, VmLines>? VmLines { get; }
+
+    /// <summary>
+    /// By VM id, the id of the upgrade that a VM on this node is in, from the latest heartbeat
+    /// response. Null before the first one, and with an older orchestrator.
+    /// </summary>
+    IReadOnlyDictionary<string, string>? VmUpgrades { get; }
+
+    /// <summary>What to do in a VM's upgrade. Null if it isn't in one any more.</summary>
+    Task<VmUpgradeJob?> GetVmUpgradeAsync(string vmId, CancellationToken ct = default);
 }
 
 /// <summary>

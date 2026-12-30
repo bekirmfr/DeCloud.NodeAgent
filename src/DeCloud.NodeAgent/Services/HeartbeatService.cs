@@ -225,6 +225,7 @@ public class HeartbeatService : BackgroundService
                         BaseImageHash = vm.Spec.BaseImageHash,
                         StoppedVersion = vm.Status == VmStatus.Stopped ? vm.StoppedVersion : null,
                         Lines = vm.Lines,
+                        Upgrade = vm.Upgrade,
                         Services = vm.Services.Count > 0 ? vm.Services.Select(s => new VmServiceSummary
                         {
                             Name = s.Name,

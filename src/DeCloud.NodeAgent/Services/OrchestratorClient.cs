@@ -70,6 +70,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     public IReadOnlyCollection<string> HeldVmIds => _heldVmIds;
     public IReadOnlySet<string>? MovingVmIds { get; private set; }
     public IReadOnlyDictionary<string, VmLines>? VmLines { get; private set; }
+    public IReadOnlyDictionary<string, string>? VmUpgrades { get; private set; }
 
     public OrchestratorClient(
         HttpClient httpClient,
@@ -1088,6 +1089,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             StartedAt = v.CreatedAt,
             StoppedVersion = v.StoppedVersion,
             Lines = v.Lines,
+            Upgrade = v.Upgrade,
             Services = v.Services?.Select(s => new HeartbeatServiceInfo
             {
                 Name = s.Name,
@@ -1117,7 +1119,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             SystemVmUpdatesWaiting: await _systemVmService.GetUpdatesWaitingAsync(ct),
             CanChangeVmSize: true,
             CanConnectVms: true,
-            CanOpenCopies: true
+            CanOpenCopies: true,
+            CanUpgradeVms: true
         );
     }
 
@@ -1237,6 +1240,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
 
             MovingVmIds = (data.MovingVmIds ?? []).ToHashSet();
             VmLines = data.VmLines;
+            VmUpgrades = data.VmUpgrades;
 
             // ── Settings drift warning ─────────────────────────────────────────
             if (data.SettingsDrift is not null)
@@ -1508,6 +1512,14 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         if (response.StatusCode == HttpStatusCode.Accepted) return null;
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<CopyKey>(JsonOptions.Wire, ct);
+    }
+
+    public async Task<VmUpgradeJob?> GetVmUpgradeAsync(string vmId, CancellationToken ct = default)
+    {
+        using var response = await _httpClient.GetAsync($"/api/nodes/me/vms/{Uri.EscapeDataString(vmId)}/upgrade", ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<VmUpgradeJob>(JsonOptions.Wire, ct);
     }
 
     /// <summary>
