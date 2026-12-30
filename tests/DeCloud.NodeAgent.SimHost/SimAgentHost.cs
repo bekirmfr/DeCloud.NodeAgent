@@ -4,6 +4,7 @@ using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.Exports;
 using DeCloud.NodeAgent.Infrastructure.Services.Lines;
+using DeCloud.NodeAgent.Infrastructure.Services.Upgrades;
 using DeCloud.NodeAgent.SimHost.Fakes;
 
 namespace DeCloud.NodeAgent.SimHost;
@@ -79,6 +80,7 @@ public static class SimAgentHost
         Replace<ICommandExecutor, RefusingCommandExecutor>(services);
         Replace<IVmImageMaker, SimulatedImageMaker>(services);
         Replace<IVmLineSetup, SimulatedLineSetup>(services);
+        Replace<IVmUpgradeScripts, SimulatedUpgradeScripts>(services);
 
         foreach (var d in services
                      .Where(d => d.ServiceType == typeof(IHostedService) &&

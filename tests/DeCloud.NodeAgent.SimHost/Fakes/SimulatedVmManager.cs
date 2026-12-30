@@ -84,8 +84,14 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
                         vm.Services.Add(new VmServiceModel { Name = "System", CheckType = CheckType.CloudInitDone });
                         if (!changed.Contains(vm)) changed.Add(vm);
                     }
-                    foreach (var s in vm.Services.Where(s => s.Status != ServiceStatus.Ready))
+                    foreach (var s in vm.Services.Where(s => s.Status is not (ServiceStatus.Ready or ServiceStatus.TimedOut)))
                     {
+                        if (s.ExecCommand == "false") // a service that never gets ready
+                        {
+                            s.Status = ServiceStatus.TimedOut;
+                            if (!changed.Contains(vm)) changed.Add(vm);
+                            continue;
+                        }
                         s.Status = ServiceStatus.Ready;
                         s.ReadyAt = DateTime.UtcNow;
                         s.StatusMessage = "simulated";

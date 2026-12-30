@@ -693,7 +693,7 @@ public class CommandProcessorService : BackgroundService
     /// CheckType travels as a string on the wire (matching SystemVmServiceDeclaration);
     /// an unknown or empty value falls back to CloudInitDone.
     /// </summary>
-    private static List<VmServiceModel> ToServiceStatuses(IReadOnlyList<VmServiceDefinition> definitions)
+    internal static List<VmServiceModel> ToServiceStatuses(IReadOnlyList<VmServiceDefinition> definitions)
     {
         var services = new List<VmServiceModel>(definitions.Count);
 
