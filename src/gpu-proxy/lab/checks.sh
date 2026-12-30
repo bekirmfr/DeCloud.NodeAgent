@@ -2,7 +2,7 @@
 # GPU lab, small checks: runs checks.cu directly on the card, then through GPU sharing.
 #   ./checks.sh                all checks: directly, shared, and shared as before June 2026
 #   ./checks.sh trace GROUP    one group, shared, with every call the sharing program got
-#   PATCHES=candidates/x.patch ./checks.sh    the same with a fix that is not in the program yet
+#   PATCHES=my-fix.patch ./checks.sh    the same with a fix that is not in the program yet
 # Needs nvcc, g++, make and an NVIDIA card. No root, no downloads.
 # Uses its own copy of the sharing program on 127.0.0.1 with its own name, port, key and
 # folder, so a node agent on the same machine neither sees it nor is disturbed by it.
