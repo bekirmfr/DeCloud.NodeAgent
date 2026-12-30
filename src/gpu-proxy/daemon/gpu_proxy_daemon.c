@@ -486,6 +486,8 @@ typedef struct {
 
 typedef struct {
     int          is_tcp;
+    int          no_answer;      /* the command being handled wants no answer */
+    int32_t      late_error;     /* error of such a command, not reported yet */
     int          logged_in;      /* HELLO accepted; nothing else is served before */
     char         vm_id[64];
     int          fd;
@@ -511,6 +513,7 @@ typedef struct {
     /* Metering / billing */
     uint64_t  connect_time_us;    /* Timestamp of connection start */
     uint32_t  kernel_launches;    /* Total kernel launches */
+    uint32_t  answers;            /* Commands the guest had to wait for */
     uint32_t  kernel_timeouts;    /* Kernels killed by timeout */
     uint64_t  kernel_time_us;     /* Cumulative kernel execution time */
 } ConnectionCtx;
@@ -605,12 +608,13 @@ static void cleanup_connection(ConnectionCtx *ctx)
     if (ctx->connect_time_us > 0) {
         uint64_t uptime = now_us() - ctx->connect_time_us;
         LOG_INFO("%s %s final stats: mem_peak=%lu alloc_total=%lu "
-                 "kernels=%u timeouts=%u ktime=%lu µs uptime=%lu µs",
+                 "kernels=%u answers=%u timeouts=%u ktime=%lu µs uptime=%lu µs",
                  ctx->is_tcp ? "VM" : "CID",
                  ctx->is_tcp ? ctx->vm_id : "vsock",
                  (unsigned long)ctx->peak_memory,
                  (unsigned long)ctx->total_alloc_bytes,
                  ctx->kernel_launches,
+                 ctx->answers,
                  ctx->kernel_timeouts,
                  (unsigned long)ctx->kernel_time_us,
                  (unsigned long)uptime);
@@ -1945,10 +1949,36 @@ static int handle_cache_config(int fd, const void *payload, uint32_t payload_len
  * Command handler — kernel launch
  * ================================================================ */
 
+/* Answer a launch, or keep its error for the next command that waits. */
+static int launch_answer(ConnectionCtx *ctx, int32_t status)
+{
+    if (!ctx->no_answer) return send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, status, NULL, 0);
+    if (status != 0 && ctx->late_error == 0)
+        ctx->late_error = status > 0 ? status : cudaErrorUnknown;
+    return 0;
+}
+
+/* Commands whose result a program needs before it goes on. */
+static int cmd_waits(uint8_t cmd)
+{
+    switch (cmd) {
+    case GPU_CMD_LAUNCH_KERNEL:
+    case GPU_CMD_MEMCPY:
+    case GPU_CMD_MEMCPY_2D:
+    case GPU_CMD_DEVICE_SYNCHRONIZE:
+    case GPU_CMD_STREAM_SYNCHRONIZE:
+    case GPU_CMD_EVENT_SYNCHRONIZE:
+    case GPU_CMD_CTX_SYNCHRONIZE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_t payload_len)
 {
     if (payload_len < sizeof(GpuLaunchKernelRequest)) {
-        return send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, -1, NULL, 0);
+        return launch_answer(ctx, -1);
     }
 
     GpuLaunchKernelRequest req;
@@ -1960,14 +1990,14 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
     if (req.args_total_size > args_space) {
         LOG_ERR("CID %u: launch_kernel: args truncated (%u > %u)",
                 ctx->peer_cid, req.args_total_size, args_space);
-        return send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, -1, NULL, 0);
+        return launch_answer(ctx, -1);
     }
 
     FunctionSlot *fs = find_function(ctx, req.host_func_ptr);
     if (!fs) {
         LOG_ERR("CID %u: launch_kernel: unknown function ptr 0x%lx",
                 ctx->peer_cid, (unsigned long)req.host_func_ptr);
-        return send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, -1, NULL, 0);
+        return launch_answer(ctx, -1);
     }
 
     if (ctx->cu_ctx) cuCtxSetCurrent(ctx->cu_ctx);
@@ -1983,8 +2013,7 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
         if (sync_err != cudaSuccess) {
             LOG_ERR("CID %u: launch_kernel: pre-launch sync failed (err=%d)",
                     ctx->peer_cid, sync_err);
-            return send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL,
-                                 (int32_t)sync_err, NULL, 0);
+            return launch_answer(ctx, (int32_t)sync_err);
         }
     }
 
@@ -2103,6 +2132,8 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
                 /* Isolated worker: report the error, then terminate self.
                  * Process exit releases ONLY this tenant's context — co-tenants
                  * on the GPU are untouched (unlike a global cudaDeviceReset). */
+                /* Sent even if no answer was asked for: the guest reads it as the answer
+                 * to its next command that waits. */
                 send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, (int32_t)cr, NULL, 0);
                 cleanup_connection(ctx);
                 close(ctx->fd);
@@ -2133,7 +2164,7 @@ static int handle_launch_kernel(ConnectionCtx *ctx, const void *payload, uint32_
             req.block_dim_x, req.block_dim_y, req.block_dim_z,
             cr, (unsigned long)elapsed);
 
-    return send_response(ctx->fd, GPU_CMD_LAUNCH_KERNEL, (int32_t)cr, NULL, 0);
+    return launch_answer(ctx, (int32_t)cr);
 }
 
 /* ================================================================
@@ -2535,6 +2566,18 @@ static void *connection_handler(void *arg)
                     ctx->logged_in ? "is a second" : "before");
             send_response(fd, hdr.cmd, -1, NULL, 0);
             break;
+        }
+
+        ctx->no_answer = hdr.cmd == GPU_CMD_LAUNCH_KERNEL && (hdr.flags & GPU_FLAG_NO_ANSWER);
+        if (!ctx->no_answer) {
+            ctx->answers++;
+            if (ctx->late_error && cmd_waits(hdr.cmd)) {
+                /* Not carried out: it may depend on the step that failed. */
+                int32_t err = ctx->late_error;
+                ctx->late_error = 0;
+                if (send_response(fd, hdr.cmd, err, NULL, 0) < 0) break;
+                continue;
+            }
         }
 
         /* Dispatch */

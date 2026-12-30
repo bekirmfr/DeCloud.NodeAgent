@@ -110,7 +110,7 @@ def start_server(work, flags):
         env["LD_LIBRARY_PATH"] = "/usr/lib/wsl/lib:" + env.get("LD_LIBRARY_PATH", "")
     # Its own session, because it stops its whole process group when it ends. No crash dumps:
     # WSL would write 250 MB for each.
-    server = subprocess.Popen([str(work / "gpu-lab-server"), "-p", str(SERVER_PORT), "-T", "127.0.0.1", *flags],
+    server = subprocess.Popen(["stdbuf", "-oL", str(work / "gpu-lab-server"), "-p", str(SERVER_PORT), "-T", "127.0.0.1", *flags],
                               stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, env=env,
                               start_new_session=True,
                               preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (1, 1)))

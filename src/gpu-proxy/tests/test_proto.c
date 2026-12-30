@@ -63,7 +63,7 @@ TEST(magic_value)
 
 TEST(version_is_two)
 {
-    ASSERT_EQ(GPU_PROXY_VERSION, 2);
+    ASSERT_EQ(GPU_PROXY_VERSION, 3);
 }
 
 TEST(default_port)

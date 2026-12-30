@@ -186,15 +186,16 @@ cudaError_t cudaStreamGetCaptureInfo_v2(cudaStream_t stream,
 
 /* ══════════════════════════════════════════════════════════════════════
  * 8. cudaStreamAddCallback
- *    Execute callback immediately (synchronously) and return success.
- *    Proxy mode has no async stream execution to hook into.
+ *    Wait for the steps handed over so far, then run the callback here.
  * ══════════════════════════════════════════════════════════════════════ */
 cudaError_t cudaStreamAddCallback(cudaStream_t stream,
                                    cudaStreamCallback_t callback,
                                    void *userData, unsigned int flags)
 {
-    (void)stream; (void)flags;
-    if (callback) callback(stream, cudaSuccess, userData);
+    (void)flags;
+    extern cudaError_t cudaStreamSynchronize(cudaStream_t);
+    cudaError_t err = cudaStreamSynchronize(stream);
+    if (callback) callback(stream, err, userData);
     return cudaSuccess;
 }
 
@@ -433,13 +434,13 @@ cudaError_t cudaStreamCreateWithPriority(cudaStream_t *pStream,
 
 /* ══════════════════════════════════════════════════════════════════════
  * 26. cudaStreamQuery
- *     Reports every stream as complete (all proxy ops are synchronous).
+ *     Steps are handed over without waiting, so wait for them: then "complete" is true.
  *     Required by: libc10_cuda.so
  * ══════════════════════════════════════════════════════════════════════ */
 cudaError_t cudaStreamQuery(cudaStream_t stream)
 {
-    (void)stream;
-    return cudaSuccess; /* cudaSuccess == stream complete */
+    extern cudaError_t cudaStreamSynchronize(cudaStream_t);
+    return cudaStreamSynchronize(stream);
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -455,12 +456,12 @@ cudaError_t cudaThreadExchangeStreamCaptureMode(int *mode)
 
 /* ══════════════════════════════════════════════════════════════════════
  * 28. cudaEventQuery
- *     All proxy ops are synchronous — every event is already complete.
+ *     Waits for the event, like cudaStreamQuery.
  *     Required by: libc10_cuda.so (PyTorch 2.x)
  *     Discovered: 2026-03-08, libc10_cuda.so + libtorch_cuda.so scan
  * ══════════════════════════════════════════════════════════════════════ */
 cudaError_t cudaEventQuery(cudaEvent_t event)
 {
-    (void)event;
-    return cudaSuccess; /* cudaSuccess == event complete */
+    extern cudaError_t cudaEventSynchronize(cudaEvent_t);
+    return cudaEventSynchronize(event);
 }

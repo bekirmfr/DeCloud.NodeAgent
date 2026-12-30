@@ -13,7 +13,12 @@
 #include <stdint.h>
 
 #define GPU_PROXY_MAGIC     0x44435544  /* "DCUD" (DeCloud CUDA) */
-#define GPU_PROXY_VERSION   2
+#define GPU_PROXY_VERSION   3
+
+/* Header flag (since version 3, LAUNCH_KERNEL only): send no answer. The guest hands over
+ * the next step at once, like a program with its own card does. Messages are still handled
+ * strictly in order. If the step fails, the next command that waits gets the error. */
+#define GPU_FLAG_NO_ANSWER  0x0001
 #define GPU_PROXY_PORT      9999
 #define GPU_PROXY_TCP_BIND  "192.168.122.1"
 #define GPU_PROXY_MAX_PAYLOAD (2048UL * 1024 * 1024)  /* 2 GB — large fatbins */

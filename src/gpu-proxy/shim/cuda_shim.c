@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <linux/vm_sockets.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -441,6 +442,8 @@ typedef int cudaError_t;
 #define cudaErrorInvalidValue 1
 #define cudaErrorMemoryAllocation 2
 #define cudaErrorInvalidDeviceFunction 8
+#define cudaErrorInvalidConfiguration 9
+#define cudaErrorNotReady 600
 #define cudaErrorNotSupported 71
 #define cudaErrorNoDevice 100
 #define cudaErrorInvalidPitchValue 12
@@ -589,6 +592,8 @@ static int g_current_module_index = -1;
 
 static pthread_mutex_t g_conn_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_conn_fd = -1;
+static uint32_t g_host_version = 0;   /* from its answer to our HELLO */
+static __thread cudaError_t g_last_error = cudaSuccess;
 static int g_initialized = 0;
 
 /* ================================================================
@@ -784,6 +789,7 @@ static int ensure_connected(void)
         if (resp_hdr.payload_len >= sizeof(GpuHelloResponse)) {
             GpuHelloResponse resp;
             read_exact(fd, &resp, sizeof(resp));
+            g_host_version = resp.daemon_version;
             SHIM_LOG("Connected to GPU proxy (v%u, %u devices, %s)",
                      resp.daemon_version, resp.device_count,
                      is_tcp ? "TCP" : "vsock");
@@ -799,7 +805,28 @@ static int ensure_connected(void)
  * RPC call -- send request, receive response
  * ================================================================ */
 
-static int rpc_call(uint8_t cmd,
+/* Header and content in one piece, so that the host wakes up once for both. */
+static int send_message(int fd, const GpuProxyHeader *hdr, const void *payload, uint32_t len)
+{
+    struct iovec part[2] = {
+        { .iov_base = (void *)hdr,     .iov_len = sizeof(*hdr) },
+        { .iov_base = (void *)payload, .iov_len = payload ? len : 0 },
+    };
+    struct msghdr msg = { .msg_iov = part, .msg_iovlen = 2 };
+    ssize_t n;
+    do n = sendmsg(fd, &msg, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+    if (n <= 0) return -1;
+    size_t sent = (size_t)n;
+    if (sent < sizeof(*hdr)) {
+        if (write_exact(fd, (const char *)hdr + sent, sizeof(*hdr) - sent) < 0) return -1;
+        sent = sizeof(*hdr);
+    }
+    sent -= sizeof(*hdr);
+    return sent < part[1].iov_len
+        ? write_exact(fd, (const char *)payload + sent, part[1].iov_len - sent) : 0;
+}
+
+static int send_and_wait(uint8_t cmd,
                     const void *req_payload, uint32_t req_len,
                     void *resp_buf, uint32_t resp_buf_size,
                     uint32_t *resp_actual_len)
@@ -817,10 +844,7 @@ static int rpc_call(uint8_t cmd,
         .status = 0,
     };
 
-    if (write_exact(g_conn_fd, &hdr, sizeof(hdr)) < 0) goto err;
-    if (req_len > 0 && req_payload) {
-        if (write_exact(g_conn_fd, req_payload, req_len) < 0) goto err;
-    }
+    if (send_message(g_conn_fd, &hdr, req_payload, req_len) < 0) goto err;
 
     /* Re-arm TCP_QUICKACK before reading response (Linux resets it per-operation) */
     int qa = 1;
@@ -862,6 +886,43 @@ err:
     return cudaErrorNoDevice;
 }
 
+/* A call of the runtime library. Like the real one, it also notes its error for
+ * cudaGetLastError. "Not ready" is an answer, not an error. */
+static int rpc_call(uint8_t cmd,
+                    const void *req_payload, uint32_t req_len,
+                    void *resp_buf, uint32_t resp_buf_size,
+                    uint32_t *resp_actual_len)
+{
+    int err = send_and_wait(cmd, req_payload, req_len, resp_buf, resp_buf_size, resp_actual_len);
+    if (err > 0 && err != cudaErrorNotReady) g_last_error = (cudaError_t)err;
+    return err;
+}
+
+/* Hand over a step without waiting for it. An old host always answers, so wait then. */
+static int rpc_launch(const void *req_payload, uint32_t req_len)
+{
+    if (ensure_connected() < 0) return cudaErrorNoDevice;
+    if (g_host_version < 3)
+        return rpc_call(GPU_CMD_LAUNCH_KERNEL, req_payload, req_len, NULL, 0, NULL);
+
+    GpuProxyHeader hdr = {
+        .magic = GPU_PROXY_MAGIC,
+        .version = GPU_PROXY_VERSION,
+        .cmd = GPU_CMD_LAUNCH_KERNEL,
+        .flags = GPU_FLAG_NO_ANSWER,
+        .payload_len = req_len,
+    };
+    pthread_mutex_lock(&g_conn_lock);
+    int err = g_conn_fd < 0 ? -1 : send_message(g_conn_fd, &hdr, req_payload, req_len);
+    if (err < 0 && g_conn_fd >= 0) {
+        close(g_conn_fd);
+        g_conn_fd = -1;
+        g_initialized = 0;
+    }
+    pthread_mutex_unlock(&g_conn_lock);
+    return err < 0 ? cudaErrorNoDevice : 0;
+}
+
 /*
  * Shared RPC entry point for the driver shim.
  *
@@ -881,8 +942,8 @@ int decloud_shared_rpc_call(uint8_t cmd,
                              void *resp_buf, uint32_t resp_buf_size,
                              uint32_t *resp_actual_len)
 {
-    return rpc_call(cmd, req_payload, req_len,
-                    resp_buf, resp_buf_size, resp_actual_len);
+    return send_and_wait(cmd, req_payload, req_len,
+                         resp_buf, resp_buf_size, resp_actual_len);
 }
 
 /* ================================================================
@@ -1565,7 +1626,6 @@ static RegisteredFunction *find_registered_function(uint64_t host_func_ptr)
 /* The compiler's launch code drops the result of cudaLaunchKernel, so an app learns about a
  * step that could not start only by asking for the last error. The host can't answer that: it
  * starts steps through the driver API, whose errors the runtime API never sees. */
-static __thread cudaError_t g_launch_error = cudaSuccess;
 
 static cudaError_t launch_kernel(const void *func, dim3 gridDim, dim3 blockDim,
                                  void **args, size_t sharedMem,
@@ -1576,7 +1636,7 @@ cudaError_t cudaLaunchKernel(const void *func, dim3 gridDim, dim3 blockDim,
                               cudaStream_t stream)
 {
     cudaError_t err = launch_kernel(func, gridDim, blockDim, args, sharedMem, stream);
-    if (err != cudaSuccess) g_launch_error = err;
+    if (err != cudaSuccess) g_last_error = err;
     return err;
 }
 
@@ -1584,6 +1644,15 @@ static cudaError_t launch_kernel(const void *func, dim3 gridDim, dim3 blockDim,
                                  void **args, size_t sharedMem,
                                  cudaStream_t stream)
 {
+    /* No card allows more than this. The host's own errors come later, at the next call that
+     * waits, and programs expect to hear at once about a step that can't start. */
+    if (!gridDim.x || !gridDim.y || !gridDim.z || !blockDim.x || !blockDim.y || !blockDim.z ||
+        gridDim.x > INT32_MAX || gridDim.y > 65535 || gridDim.z > 65535 ||
+        blockDim.x > 1024 || blockDim.y > 1024 || blockDim.z > 64 ||
+        (uint64_t)blockDim.x * blockDim.y * blockDim.z > 1024) {
+        return cudaErrorInvalidConfiguration;
+    }
+
     RegisteredFunction *rf = find_registered_function(
         (uint64_t)(uintptr_t)func);
     if (!rf) {
@@ -1672,8 +1741,7 @@ static cudaError_t launch_kernel(const void *func, dim3 gridDim, dim3 blockDim,
     }
 
     __sync_fetch_and_add(&g_diag_kernel_launches, 1);
-    int err = rpc_call(GPU_CMD_LAUNCH_KERNEL, req_buf, req_len,
-                       NULL, 0, NULL);
+    int err = rpc_launch(req_buf, req_len);
     if (err != 0) {
         __sync_fetch_and_add(&g_diag_rpc_errors, 1);
         DIAG("cudaLaunchKernel FAILED: err=%d (func=0x%lx)", err, (unsigned long)(uintptr_t)func);
@@ -1827,31 +1895,18 @@ cudaError_t cudaDriverGetVersion(int *version)
     return cudaSuccess;
 }
 
+/* No question to the host: rpc_call() has already noted every error it brought back, and a
+ * model asks this after every step. */
 cudaError_t cudaGetLastError(void)
 {
-    if (g_launch_error != cudaSuccess) {
-        cudaError_t err = g_launch_error;
-        g_launch_error = cudaSuccess;
-        return err;
-    }
-    GpuGetLastErrorResponse resp;
-    int err = rpc_call(GPU_CMD_GET_LAST_ERROR, NULL, 0, &resp, sizeof(resp), NULL);
-    if (err != 0) return cudaSuccess;
-    return (cudaError_t)resp.error;
+    cudaError_t err = g_last_error;
+    g_last_error = cudaSuccess;
+    return err;
 }
 
 cudaError_t cudaPeekAtLastError(void)
 {
-    if (g_launch_error != cudaSuccess) return g_launch_error;
-    /* Peek doesn't reset the error — but the daemon's cudaPeekAtLastError
-     * also doesn't reset, so we can just forward it the same way.
-     * We use status field 1 to tell daemon to use Peek variant. */
-    GpuGetLastErrorResponse resp;
-    int32_t peek_flag = 1;
-    int err = rpc_call(GPU_CMD_GET_LAST_ERROR, &peek_flag, sizeof(peek_flag),
-                       &resp, sizeof(resp), NULL);
-    if (err != 0) return cudaSuccess;
-    return (cudaError_t)resp.error;
+    return g_last_error;
 }
 
 const char *cudaGetErrorString(cudaError_t error)
