@@ -10,8 +10,13 @@ A small program copies data, orders work and multiplies tables the way an AI mod
 directly on the card and then through GPU sharing. It also shows the speed of both, and repeats
 the test with the settings nodes had until June 2026. Needs nvcc, g++, make and an NVIDIA card.
 
-## 2. Real AI models, about 10 GB to download
+    ./checks.sh customers
 
+Two customers share the card. One tries to read, change, clear and free the other's memory, and
+both try to get past the memory and time limits. It repeats this without a separate process for
+each program, where the attacks should work: that shows that the checks can fail.
+
+## 2. Real AI models, about 10 GB to download
 
 Runs the same job directly on the card and through GPU sharing, and compares the answers.
 Needs one Linux or WSL machine with a whole NVIDIA card (8 GB is enough), Docker with the
