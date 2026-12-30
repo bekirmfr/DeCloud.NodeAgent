@@ -64,7 +64,7 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
                 ImageCachePath = Path.Combine(_storage, "images"),
             }),
             _repository, Mock.Of<INodeStateService>(),
-            Mock.Of<IObligationStateService>(),
+            Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
             new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
             NullLogger<LibvirtVmManager>.Instance);
     }

@@ -1117,7 +1117,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             AgentTlsCertificate: _agentTls.CertificateBase64,
             SystemVmUpdatesWaiting: await _systemVmService.GetUpdatesWaitingAsync(ct),
             CanChangeVmSize: true,
-            CanConnectVms: true
+            CanConnectVms: true,
+            CanOpenCopies: true
         );
     }
 
@@ -1420,6 +1421,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         bool isSeeding = false,
         int replicationFactor = 3,
         Dictionary<long, string>? chunkMap = null,
+        CopyReaders readers = CopyReaders.Holders,
         CancellationToken ct = default)
     {
         if (!_nodeState.IsAuthenticated) return null;
@@ -1439,7 +1441,8 @@ REGISTERED_AT={DateTime.UtcNow:O}";
                 TotalBytes = totalBytes,
                 IsSeeding = isSeeding,
                 ReplicationFactor = replicationFactor,
-                ChunkMap = chunkMap
+                ChunkMap = chunkMap,
+                Readers = readers
             };
 
             var response = await _httpClient.PostAsJsonAsync(
@@ -1487,6 +1490,25 @@ REGISTERED_AT={DateTime.UtcNow:O}";
         content.Headers.ContentType = new("application/octet-stream");
         using var response = await _httpClient.PostAsync("/api/blockstore/lists", content, ct);
         response.EnsureSuccessStatusCode();
+    }
+
+    /// <inheritdoc/>
+    public async Task<CopyLocks?> GetCopyLocksAsync(string vmId, CancellationToken ct = default)
+    {
+        using var response = await _httpClient.GetAsync($"/api/nodes/me/vms/{Uri.EscapeDataString(vmId)}/copy-locks", ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CopyLocks>(JsonOptions.Wire, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<CopyKey?> OpenCopyKeyAsync(string vmId, LockedCopyKey locked, CancellationToken ct = default)
+    {
+        using var response = await _httpClient.PostAsJsonAsync(
+            $"/api/nodes/me/vms/{Uri.EscapeDataString(vmId)}/copy-key", locked, JsonOptions.Wire, ct);
+        if (response.StatusCode == HttpStatusCode.Accepted) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CopyKey>(JsonOptions.Wire, ct);
     }
 
     /// <summary>

@@ -183,7 +183,7 @@ public sealed class VmExportTests : IDisposable
         var manager = new LibvirtVmManager(
             commands.Object, Mock.Of<IImageManager>(), Mock.Of<ICloudInitCleaner>(), options, repository,
             Mock.Of<Core.Interfaces.State.INodeStateService>(),
-            Mock.Of<Core.Interfaces.State.IObligationStateService>(),
+            Mock.Of<Core.Interfaces.State.IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
             new GpuProxyService(commands.Object, resources.Object, NullLogger<GpuProxyService>.Instance), NullLogger<LibvirtVmManager>.Instance);
         await manager.InitializeAsync();
         var maker = new VmImageMaker(

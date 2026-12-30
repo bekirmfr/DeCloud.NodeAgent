@@ -284,6 +284,8 @@ builder.Services.AddSingleton<VmRepository>(sp =>
 // =====================================================
 // VM Manager with Repository Integration
 // =====================================================
+builder.Services.AddSingleton(sp => new Lazy<IOrchestratorClient>(sp.GetRequiredService<IOrchestratorClient>));
+builder.Services.AddSingleton<CopyKeys>();
 builder.Services.AddSingleton<LibvirtVmManager>();
 builder.Services.AddSingleton<IVmManager>(sp => sp.GetRequiredService<LibvirtVmManager>());
 
