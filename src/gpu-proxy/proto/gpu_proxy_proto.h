@@ -39,6 +39,7 @@ typedef enum {
     /* CUDA Driver API */
     GPU_CMD_GET_DRIVER_VERSION     = 0x04,
     GPU_CMD_GET_DEVICE_UUID        = 0x05,
+    GPU_CMD_GET_DRIVER_RELEASE     = 0x06,
 
     /* Memory management */
     GPU_CMD_MALLOC                 = 0x10,
@@ -340,6 +341,12 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     int32_t version;
 } GpuDriverVersionResponse;
+
+/* --- GET_DRIVER_RELEASE (NVML) --- */
+typedef struct __attribute__((packed)) {
+    char driver[80];   /* the host's driver, e.g. "591.74" */
+    char nvml[80];     /* its management library, e.g. "13.591.74" */
+} GpuDriverReleaseResponse;
 
 typedef struct __attribute__((packed)) {
     int32_t device;

@@ -28,7 +28,7 @@
  *   /usr/local/lib/decloud-gpu-shim/libcuda_pytorch_stubs.so (9p share → VM)
  *
  * LD_PRELOAD order in /etc/decloud/gpu-proxy.env:
- *   LD_PRELOAD=libdecloud_cuda_shim.so:libcuda_pytorch_stubs.so
+ *   LD_PRELOAD=libdecloud_cuda_shim.so:libcuda_pytorch_stubs.so:libcublas_stub.so:libcublasLt_stub.so
  *
  * CRITICAL: Our shim must come FIRST so it wins symbol resolution for
  * cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags and related calls.
@@ -464,4 +464,74 @@ cudaError_t cudaEventQuery(cudaEvent_t event)
 {
     extern cudaError_t cudaEventSynchronize(cudaEvent_t);
     return cudaEventSynchronize(event);
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 29. Functions that Ollama's cuda_v12/libggml-cuda.so needs (seen in the release of
+ *     December 2026). It is loaded with all of its symbols or not at all, and without it
+ *     Ollama runs on the processor and says nothing. To check another release:
+ *       nm -D --undefined-only libggml-cuda.so, against the libraries of this folder
+ * ══════════════════════════════════════════════════════════════════════ */
+
+/* As in cudaStreamAddCallback above. Ollama fills the buffers it uploads from this way. */
+cudaError_t cudaLaunchHostFunc(cudaStream_t stream, void (*fn)(void *), void *userData)
+{
+    extern cudaError_t cudaStreamSynchronize(cudaStream_t);
+    if (!fn) return cudaErrorInvalidValue;
+    cudaError_t err = cudaStreamSynchronize(stream);
+    if (err == cudaSuccess) fn(userData);
+    return err;
+}
+
+typedef struct { unsigned int x, y, z; } dim3;
+
+typedef struct {
+    int  id;                /* cudaLaunchAttributeID */
+    char pad[4];
+    union { char pad[64]; int cooperative; void *align; } val;
+} cudaLaunchAttribute;
+
+typedef struct {
+    dim3                 gridDim, blockDim;
+    size_t               dynamicSmemBytes;
+    cudaStream_t         stream;
+    cudaLaunchAttribute *attrs;
+    unsigned int         numAttrs;
+} cudaLaunchConfig_t;
+
+/* A step with attributes. Those that only allow the card to do it sooner are left out: the
+ * step then waits its turn, and the result is the same. One that needs any other is refused. */
+cudaError_t cudaLaunchKernelExC(const cudaLaunchConfig_t *config, const void *func, void **args)
+{
+    extern cudaError_t cudaLaunchKernel(const void *, dim3, dim3, void **, size_t, cudaStream_t);
+    if (!config || (config->numAttrs && !config->attrs)) return cudaErrorInvalidValue;
+    for (unsigned int i = 0; i < config->numAttrs; i++) {
+        const cudaLaunchAttribute *a = &config->attrs[i];
+        int hint = a->id == 0 /* Ignore */ || a->id == 6 /* ProgrammaticStreamSerialization */ ||
+                   a->id == 8 /* Priority */ || (a->id == 2 /* Cooperative */ && !a->val.cooperative);
+        if (!hint) return cudaErrorNotSupported;
+    }
+    return cudaLaunchKernel(func, config->gridDim, config->blockDim, args,
+                            config->dynamicSmemBytes, config->stream);
+}
+
+/* The shim says that the card has no cooperative launch (cudaDevAttrCooperativeLaunch = 0). */
+cudaError_t cudaLaunchCooperativeKernel(const void *func, dim3 gridDim, dim3 blockDim,
+                                        void **args, size_t sharedMem, cudaStream_t stream)
+{
+    (void)func; (void)gridDim; (void)blockDim; (void)args; (void)sharedMem; (void)stream;
+    return cudaErrorNotSupported;
+}
+
+/* cudaGraphGetNodes above gives no nodes to ask about. */
+cudaError_t cudaGraphNodeGetType(cudaGraphNode_t node, int *type)
+{
+    (void)node; (void)type;
+    return cudaErrorNotSupported;
+}
+
+cudaError_t cudaGraphKernelNodeGetAttribute(cudaGraphNode_t node, int attr, void *value)
+{
+    (void)node; (void)attr; (void)value;
+    return cudaErrorNotSupported;
 }

@@ -46,6 +46,7 @@ libcublas.so.12 {
         cublasSgemm_v2;
         cublasSgemmEx;
         cublasSgemmStridedBatched;
+        cublasSgemmBatched;
         cublasDgemm_v2;
         cublasDgemmStridedBatched;
         cublasHgemm;

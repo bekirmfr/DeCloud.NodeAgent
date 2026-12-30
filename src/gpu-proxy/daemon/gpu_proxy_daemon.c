@@ -2575,6 +2575,33 @@ static int handle_get_usage_stats(ConnectionCtx *ctx)
  * is dlopen'd by Ollama, llama.cpp, vLLM, and other ML frameworks.
  * ================================================================ */
 
+/* Programs compare the driver's release with the oldest they support, so the guest is told the
+ * real one. Only NVIDIA's management library knows it, on Linux and WSL. */
+static int handle_get_driver_release(int fd)
+{
+    typedef int (*nvml_text_fn)(char *, unsigned int);
+    GpuDriverReleaseResponse resp;
+    memset(&resp, 0, sizeof(resp));
+    int err = -1;
+
+    void *nvml = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (nvml) {
+        int (*init)(void) = (int (*)(void))dlsym(nvml, "nvmlInit_v2");
+        int (*shutdown_nvml)(void) = (int (*)(void))dlsym(nvml, "nvmlShutdown");
+        nvml_text_fn driver = (nvml_text_fn)dlsym(nvml, "nvmlSystemGetDriverVersion");
+        nvml_text_fn library = (nvml_text_fn)dlsym(nvml, "nvmlSystemGetNVMLVersion");
+        if (init && shutdown_nvml && driver && library && init() == 0) {
+            if (driver(resp.driver, sizeof(resp.driver)) == 0 &&
+                library(resp.nvml, sizeof(resp.nvml)) == 0)
+                err = 0;
+            shutdown_nvml();
+        }
+        dlclose(nvml);
+    }
+    if (err) LOG_ERR("The release of the NVIDIA driver can't be read (libnvidia-ml.so.1)");
+    return send_response(fd, GPU_CMD_GET_DRIVER_RELEASE, err, &resp, sizeof(resp));
+}
+
 static int handle_get_driver_version(int fd)
 {
     int version = 0;
@@ -2858,6 +2885,9 @@ static void *connection_handler(void *arg)
             break;
 
         /* CUDA Driver API (Phase 2 — Ollama / ML frameworks) */
+        case GPU_CMD_GET_DRIVER_RELEASE:
+            rc = handle_get_driver_release(fd);
+            break;
         case GPU_CMD_GET_DRIVER_VERSION:
             rc = handle_get_driver_version(fd);
             break;
