@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -25,8 +26,8 @@ public sealed partial class VmDiskLimits
     private const long SmallStep = 4099L * SmallSize;
     private const int PatienceSeconds = 20;
     private const int TimedOut = 124; // timeout(1)
-    /// <summary>% of the last minute in which programs waited for the disk.</summary>
-    private const double Busy = 10;
+    /// <summary>The part of the time just before the test in which a disk had work.</summary>
+    private const double Busy = 0.2;
 
     private readonly ICommandExecutor _executor;
     private readonly INodeStateService _nodeState;
@@ -46,6 +47,9 @@ public sealed partial class VmDiskLimits
 
     private string ResultFile => Path.Combine(_folder, "disk-speed.json");
     private string TestFile => Path.Combine(_folder, "disk-test.raw");
+
+    internal TimeSpan LookBefore { get; init; } = TimeSpan.FromSeconds(5);
+    internal string Disks { get; init; } = "/sys/block";
 
     /// <summary>The last result, also from before a restart; null if this disk was never measured.</summary>
     public DiskSpeed? Speed { get; private set; }
@@ -68,7 +72,7 @@ public sealed partial class VmDiskLimits
                 return null;
             }
 
-            var busy = HostPressureReader.Read()?.IoSome >= Busy;
+            var busy = await WorkingPartAsync(ct) >= Busy;
             var made = await _executor.ExecuteAsync(
                 "qemu-img", $"create -q -f raw -o preallocation=falloc \"{TestFile}\" {FileSize}", ct);
             if (!made.Success)
@@ -150,6 +154,25 @@ public sealed partial class VmDiskLimits
     private Task<CommandResult> SetAsync(string vmId, DiskLimit limit, string where, CancellationToken ct) =>
         _executor.ExecuteAsync("virsh",
             $"blkdeviotune {vmId} vda --total-bytes-sec {limit.BytesPerSecond} --total-iops-sec {limit.OperationsPerSecond} {where}", ct);
+
+    /// <summary>
+    /// How much of the time the busiest disk had work. Not the host's waiting times: a VM's writes go to
+    /// the host's memory first, so nobody waits while the kernel keeps the disk busy with them.
+    /// </summary>
+    private async Task<double> WorkingPartAsync(CancellationToken ct)
+    {
+        // The 10th number: milliseconds with work since the start. Devices that are files or memory don't count.
+        Dictionary<string, long> Read() => !Directory.Exists(Disks) ? [] : Directory.GetDirectories(Disks)
+            .Where(d => !Path.GetFileName(d).StartsWith("loop") && !Path.GetFileName(d).StartsWith("ram"))
+            .ToDictionary(d => d, d => long.Parse(File.ReadAllText(Path.Combine(d, "stat"))
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[9]));
+
+        var before = Read();
+        var time = Stopwatch.StartNew();
+        await Task.Delay(LookBefore, ct);
+        return Read().Select(d => (d.Value - before.GetValueOrDefault(d.Key, d.Value)) / time.Elapsed.TotalMilliseconds)
+            .DefaultIfEmpty().Max();
+    }
 
     /// <summary>
     /// How long the writes took, past the host's memory and with flushes. A disk that needs longer than

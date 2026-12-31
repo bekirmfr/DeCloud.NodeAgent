@@ -41,7 +41,7 @@ public sealed class VmDiskLimitsTests : IDisposable
             Mock.Of<INodeStateService>(n => n.PerformanceEvaluation == new NodePerformanceEvaluation { TotalComputePoints = nodePoints }),
             resources,
             Options.Create(new LibvirtVmManagerOptions { VmStoragePath = storage }),
-            NullLogger<VmDiskLimits>.Instance);
+            NullLogger<VmDiskLimits>.Instance) { LookBefore = TimeSpan.FromMilliseconds(300), Disks = Path.Combine(storage, "sys") };
     }
 
     private VmDiskLimits Create(DiskSpeed? speed = null)
@@ -99,6 +99,25 @@ public sealed class VmDiskLimitsTests : IDisposable
         Assert.Equal((384 * Mb, 32768), (speed!.BytesPerSecond, speed.OperationsPerSecond));
         Assert.Equal(speed, Create().Speed);
         Assert.False(File.Exists(TestFile));
+    }
+
+    /// <summary>Nobody has to wait for that: the kernel writes what a VM wrote before.</summary>
+    [Theory]
+    [InlineData("sda", 3000, true)]
+    [InlineData("sda", 0, false)]
+    [InlineData("loop0", 3000, false)] // a file, not a disk
+    public async Task ADiskThatWorkedBeforeTheTest_WasBusy(string name, long worked, bool busy)
+    {
+        var disk = Directory.CreateDirectory(Path.Combine(_storage, "sys", name)).FullName;
+        void Worked(long ms) => File.WriteAllText(Path.Combine(disk, "stat"), $"   91  7 8 9  1 2 3 4  0 {ms} 77 0 0 0 0\n");
+        Worked(5000);
+        _tests.Enqueue(Took("0.500"));
+        _tests.Enqueue(Took("0.250"));
+
+        var test = Create().MeasureAsync(default); // has read the first number when it returns
+        Worked(5000 + worked);
+
+        Assert.Equal(busy, (await test)!.WasBusy);
     }
 
     [Fact]
