@@ -826,6 +826,30 @@ static int send_message(int fd, const GpuProxyHeader *hdr, const void *payload, 
         ? write_exact(fd, (const char *)payload + sent, part[1].iov_len - sent) : 0;
 }
 
+/* Can the card have work left that a wait would wait for? A model asks for a wait before and after
+ * every copy, and each question costs a trip to the host. Guarded by g_conn_lock where it changes. */
+static int g_card_busy = 1;
+
+static int is_wait(uint8_t cmd)
+{
+    return cmd == GPU_CMD_DEVICE_SYNCHRONIZE || cmd == GPU_CMD_CTX_SYNCHRONIZE ||
+           cmd == GPU_CMD_STREAM_SYNCHRONIZE;
+}
+
+/* The host lets every step finish before it answers, so after a wait or a copy from the card nothing
+ * is left. A few others start nothing. Anything else, and any error, counts as work. */
+static int busy_after(uint8_t cmd, const void *req, int32_t status, int before)
+{
+    int kind = -1;
+    if (cmd == GPU_CMD_MEMCPY && req) kind = ((const GpuMemcpyRequest *)req)->kind;
+    if (cmd == GPU_CMD_MEMCPY_2D && req) kind = ((const GpuMemcpy2DRequest *)req)->kind;
+    if (status != 0) return 1;
+    if (is_wait(cmd) || kind == GPU_MEMCPY_DEVICE_TO_HOST) return 0;
+    if (kind == GPU_MEMCPY_HOST_TO_DEVICE || cmd == GPU_CMD_OCCUPANCY_MAX_BLOCKS ||
+        cmd == GPU_CMD_EVENT_RECORD || cmd == GPU_CMD_MEM_GET_INFO) return before;
+    return 1;
+}
+
 static int send_and_wait(uint8_t cmd,
                     const void *req_payload, uint32_t req_len,
                     void *resp_buf, uint32_t resp_buf_size,
@@ -835,6 +859,11 @@ static int send_and_wait(uint8_t cmd,
         return cudaErrorNoDevice;
 
     pthread_mutex_lock(&g_conn_lock);
+    if (is_wait(cmd) && !g_card_busy) {
+        pthread_mutex_unlock(&g_conn_lock);
+        if (resp_actual_len) *resp_actual_len = 0;
+        return cudaSuccess;
+    }
 
     GpuProxyHeader hdr = {
         .magic = GPU_PROXY_MAGIC,
@@ -875,10 +904,12 @@ static int send_and_wait(uint8_t cmd,
     }
 
     if (resp_actual_len) *resp_actual_len = resp_hdr.payload_len;
+    g_card_busy = busy_after(cmd, req_payload, resp_hdr.status, g_card_busy);
     pthread_mutex_unlock(&g_conn_lock);
     return resp_hdr.status;
 
 err:
+    g_card_busy = 1;
     close(g_conn_fd);
     g_conn_fd = -1;
     g_initialized = 0;
@@ -913,6 +944,7 @@ static int rpc_launch(const void *req_payload, uint32_t req_len)
         .payload_len = req_len,
     };
     pthread_mutex_lock(&g_conn_lock);
+    g_card_busy = 1;
     int err = g_conn_fd < 0 ? -1 : send_message(g_conn_fd, &hdr, req_payload, req_len);
     if (err < 0) {
         err = cudaErrorNoDevice;
@@ -2432,7 +2464,18 @@ cudaError_t cudaMemcpyPeerAsync(void *dst, int dstDevice, const void *src,
     return cudaMemcpy(dst, src, count, cudaMemcpyDeviceToDevice);
 }
 
-/* Occupancy */
+/* Occupancy: the answer is a property of the function and the sizes, and a model asks for it again
+ * at every token. So the host is asked once for each. */
+typedef struct { GpuOccupancyMaxBlocksRequest question; int32_t answer; } KnownOccupancy;
+static KnownOccupancy g_occupancy[256];
+static pthread_mutex_t g_occupancy_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static KnownOccupancy *occupancy_slot(const GpuOccupancyMaxBlocksRequest *q)
+{
+    uint64_t h = (q->host_func_ptr >> 4) * 31 + (uint64_t)(uint32_t)q->blockSize * 7 + q->dynamicSMemSize;
+    return &g_occupancy[(h ^ (h >> 8)) % 256];
+}
+
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
     int *numBlocks, const void *func, int blockSize,
     size_t dynamicSMemSize, unsigned int flags)
@@ -2463,6 +2506,15 @@ cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
         .dynamicSMemSize = (uint64_t)dynamicSMemSize,
         .flags           = flags,
     };
+    KnownOccupancy *known = occupancy_slot(&req);
+    pthread_mutex_lock(&g_occupancy_lock);
+    int answer = memcmp(&known->question, &req, sizeof(req)) == 0 ? known->answer : 0;
+    pthread_mutex_unlock(&g_occupancy_lock);
+    if (answer > 0) {
+        *numBlocks = answer;
+        return cudaSuccess;
+    }
+
     GpuOccupancyMaxBlocksResponse resp;
     memset(&resp, 0, sizeof(resp));
 
@@ -2480,6 +2532,12 @@ cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
                  resp.numBlocks, rf->device_name, blockSize);
         *numBlocks = 2;
         return cudaSuccess;
+    }
+
+    if (resp.numBlocks > 1) { /* 1 is also what the host says when it doesn't know */
+        pthread_mutex_lock(&g_occupancy_lock);
+        *known = (KnownOccupancy){ req, resp.numBlocks };
+        pthread_mutex_unlock(&g_occupancy_lock);
     }
 
     *numBlocks = resp.numBlocks;
