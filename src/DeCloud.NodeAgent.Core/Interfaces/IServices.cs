@@ -469,6 +469,12 @@ public interface IOrchestratorClient
     IReadOnlyDictionary<string, VmLines>? VmLines { get; }
 
     /// <summary>
+    /// How to share this node's line among its VMs, from the latest heartbeat response. Null
+    /// before the first one, and with an older orchestrator.
+    /// </summary>
+    NodeNetwork? Network { get; }
+
+    /// <summary>
     /// By VM id, the id of the upgrade that a VM on this node is in, from the latest heartbeat
     /// response. Null before the first one, and with an older orchestrator.
     /// </summary>

@@ -362,6 +362,7 @@ builder.Services.AddHostedService<VmReadinessMonitor>();
 // Private lines between VMs
 builder.Services.AddSingleton<IVmLineSetup, VmLineSetup>();
 builder.Services.AddHostedService<VmLineKeeper>();
+builder.Services.AddHostedService<LineSharing>();
 builder.Services.AddSingleton<IVmUpgradeScripts, VmUpgradeScripts>();
 builder.Services.AddHostedService<VmUpgrader>();
 
