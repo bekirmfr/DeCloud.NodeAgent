@@ -879,12 +879,10 @@ public class CommandProcessorService : BackgroundService
             }
         }
 
-        // Terminate GPU proxy session for Proxied VMs.
-        // removeToken=true — VM is stopped; token removed so the daemon no longer
-        // accepts connections from it. A restarted VM would need recreation to
-        // obtain a new token and cloud-init injection.
+        // The key for the shared card stays: the VM got it at its first boot, and needs the same one after
+        // the next start. It goes when the VM is deleted.
         if (vmInstance != null)
-            await _gpuProxy.CleanupGpuProxySessionAsync(vmInstance.Spec, removeToken: true, ct);
+            await _gpuProxy.CleanupGpuProxySessionAsync(vmInstance.Spec, removeToken: false, ct);
 
         _logger.LogInformation("Stopping VM {VmId} (force={Force})", vmId, force);
         var result = await manager.StopVmAsync(vmId, force, ct);

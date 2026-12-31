@@ -695,9 +695,10 @@ public class GpuProxyService
     ///    TCP connections (WSL2) have no keepalive and can persist indefinitely
     ///    without this, holding memory_allocated in the daemon ConnectionCtx.
     ///
-    /// removeToken: true for Stop and Delete (session is over, token no longer
-    /// needed). False for Pause (VM will resume and shim will reconnect with
-    /// the same baked-in token — removing it would break ResumeVmAsync).
+    /// removeToken: true for Delete only. A paused or stopped VM comes back with the
+    /// token that was put into it at its first boot, and nothing would register it again.
+    /// The VM's line is found by the VM's id: after a restart of the agent the spec may
+    /// no longer know the token.
     /// </summary>
     public async Task CleanupGpuProxySessionAsync(
         VmSpec spec, bool removeToken, CancellationToken ct)
@@ -705,7 +706,7 @@ public class GpuProxyService
         if (spec.GpuMode != GpuMode.Proxied) return;
 
         // ── Step 1: token registry ──────────────────────────────────────────
-        if (removeToken && !string.IsNullOrEmpty(spec.GpuProxyToken))
+        if (removeToken)
         {
             try
             {
