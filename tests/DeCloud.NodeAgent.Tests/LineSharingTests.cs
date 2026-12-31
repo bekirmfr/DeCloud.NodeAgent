@@ -3,6 +3,7 @@ using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
+using DeCloud.Shared.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -82,6 +83,26 @@ public class LineSharingTests
         Assert.Contains("ceil 10000000bit", Class(rules, "vms-in", "1:3"));
         Assert.Contains("ceil 10000000000bit", Class(rules, "vms-in", "1:4"));
         Assert.DoesNotContain("1:5", rules);
+    }
+
+    [Theory]
+    [InlineData(ServiceStatus.Ready)]
+    [InlineData(ServiceStatus.TimedOut)]
+    public async Task The_limit_starts_when_the_setup_is_over(ServiceStatus over)
+    {
+        Vm("new", "vnet0");
+        var system = new VmServiceModel { Name = "System", Status = ServiceStatus.Checking };
+        _vms[0].Services.Add(system);
+        var sharing = Sharing();
+        var network = new NodeNetwork(100_000_000, 100_000_000, new() { ["new"] = Up10 });
+
+        await sharing.ShareAsync(network, [("vnet0", "5")], default);
+        Assert.Contains("ceil 95000000bit", Class(_calls.Single(c => c.Contains("qdisc add")), "vms-in", "1:2"));
+
+        _calls.Clear();
+        system.Status = over;
+        await sharing.ShareAsync(network, [("vnet0", "5")], default);
+        Assert.Contains("ceil 10000000bit", Class(_calls.Single(c => c.Contains("qdisc add")), "vms-in", "1:2"));
     }
 
     [Fact]

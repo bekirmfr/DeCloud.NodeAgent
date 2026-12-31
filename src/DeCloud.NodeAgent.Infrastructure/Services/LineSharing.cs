@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using DeCloud.NodeAgent.Core.Interfaces;
+using DeCloud.NodeAgent.Core.Models;
 using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using Microsoft.Extensions.Hosting;
@@ -72,26 +73,27 @@ public sealed partial class LineSharing(
     /// <param name="devices">What is on the VMs' bridge now.</param>
     internal async Task ShareAsync(NodeNetwork network, List<(string Name, string Number)> devices, CancellationToken ct)
     {
+        var all = vms.GetAllVms();
         var asked = $"{network.DownloadBitsPerSecond} {network.UploadBitsPerSecond} {string.Join(' ', devices)} " +
-            string.Join(' ', network.Vms.OrderBy(v => v.Key));
+            string.Join(' ', network.Vms.OrderBy(v => v.Key)) + string.Join(' ', all.Where(IsBeingSetUp).Select(v => v.VmId).Order());
         if (asked == _settled) return;
 
         var cards = new List<Card>();
-        foreach (var vm in vms.GetAllVms())
+        foreach (var vm in all)
         {
             var list = await executor.ExecuteAsync("virsh", $"domiflist {vm.VmId}", ct);
             var name = list.Success ? DeviceName().Match(list.StandardOutput).Value : "";
             if (devices.Any(d => d.Name == name))
-                cards.Add(new Card(name, vm.Spec.Category == VmCategory.System ? OwnWork : network.Vms.GetValueOrDefault(vm.VmId, Slowest)));
+                cards.Add(new Card(name, PlanOf(vm, network)));
         }
 
         // A VM that is only just starting may be on the bridge and not known yet: look again next time.
-        var all = cards.Count == devices.Count;
+        var complete = cards.Count == devices.Count;
         var rules = Rules(network, cards);
         var wanted = $"{string.Join(' ', devices.Where(d => cards.Any(c => c.Device == d.Name)))}\n{rules}";
         if (wanted == _applied)
         {
-            _settled = all ? asked : null;
+            _settled = complete ? asked : null;
             return;
         }
 
@@ -101,7 +103,7 @@ public sealed partial class LineSharing(
         if (problem == null)
         {
             _applied = wanted;
-            _settled = all ? asked : null;
+            _settled = complete ? asked : null;
             logger.LogInformation("Network line of {Down}/{Up} Mbps shared among {Vms}",
                 network.DownloadBitsPerSecond / 1_000_000, network.UploadBitsPerSecond / 1_000_000,
                 string.Join(", ", cards.Select(c => $"{c.Device} ({c.Plan.MaxMbps?.ToString() ?? "no"} Mbps limit, share {c.Plan.Share})")));
@@ -114,6 +116,20 @@ public sealed partial class LineSharing(
         }
         _problem = problem;
     }
+
+    private static VmNetworkPlan PlanOf(VmInstance vm, NodeNetwork network)
+    {
+        if (vm.Spec.Category == VmCategory.System) return OwnWork;
+        var plan = network.Vms.GetValueOrDefault(vm.VmId, Slowest);
+        return IsBeingSetUp(vm) ? plan with { MaxMbps = null } : plan;
+    }
+
+    /// <summary>
+    /// A new VM installs its programs as fast as the line allows, with no more than its part when that is
+    /// full. It ends when the VM is ready or the time for that is over, so a VM can't stay in it.
+    /// </summary>
+    private static bool IsBeingSetUp(VmInstance vm) =>
+        vm.Services.Find(s => s.Name == "System") is { Status: ServiceStatus.Pending or ServiceStatus.Checking };
 
     private async Task TakeAwayAsync(List<(string Name, string Number)> devices, CancellationToken ct)
     {
