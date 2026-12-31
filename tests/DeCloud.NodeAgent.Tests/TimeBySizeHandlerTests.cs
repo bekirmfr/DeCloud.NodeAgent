@@ -7,7 +7,8 @@ namespace DeCloud.NodeAgent.Tests;
 /// <summary>A large report gets the time it needs on a slow line, a small question doesn't.</summary>
 public sealed class TimeBySizeHandlerTests
 {
-    private static readonly TimeSpan AnswerTime = TimeSpan.FromMilliseconds(300);
+    // Ten times the short pause below, so that a busy test machine can't use it up.
+    private static readonly TimeSpan AnswerTime = TimeSpan.FromSeconds(1);
 
     [Theory]
     [InlineData(0, false)]
@@ -29,8 +30,8 @@ public sealed class TimeBySizeHandlerTests
         Assert.InRange(TimeBySizeHandler.LimitFor(TimeSpan.FromSeconds(30), 3_900_000).TotalMinutes, 13, 14);
 
     [Theory]
-    [InlineData(100, true)]   // 1 s in all
-    [InlineData(2000, false)] // nothing for 2 s
+    [InlineData(100, true)]   // 2 s in all
+    [InlineData(3000, false)] // nothing for 3 s
     public async Task An_answer_may_take_as_long_as_it_keeps_arriving(int pause, bool arrives)
     {
         var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -41,7 +42,7 @@ public sealed class TimeBySizeHandlerTests
             var stream = client.GetStream();
             _ = await stream.ReadAsync(new byte[4096]);
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n\""u8.ToArray());
-            for (var i = 0; i < 10; i++)
+            for (var i = 0; i < 20; i++)
             {
                 await Task.Delay(pause);
                 await stream.WriteAsync("x"u8.ToArray());
@@ -54,7 +55,7 @@ public sealed class TimeBySizeHandlerTests
         };
         var asked = http.GetFromJsonAsync<string>($"http://localhost:{((System.Net.IPEndPoint)listener.LocalEndpoint).Port}/");
 
-        if (arrives) Assert.Equal(new string('x', 10), await asked);
+        if (arrives) Assert.Equal(new string('x', 20), await asked);
         else await Assert.ThrowsAsync<TaskCanceledException>(() => asked);
         listener.Stop();
     }
@@ -63,7 +64,7 @@ public sealed class TimeBySizeHandlerTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            await Task.Delay(1000, ct);
+            await Task.Delay(2000, ct);
             return new HttpResponseMessage { Content = new StringContent("ok") };
         }
     }

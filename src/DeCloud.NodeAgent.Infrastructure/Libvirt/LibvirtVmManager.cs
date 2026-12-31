@@ -753,7 +753,7 @@ public class LibvirtVmManager : IVmManager
                     var quota = spec.GpuVramBytes is > 0 ? spec.GpuVramBytes.Value : 0;
                     var cid = spec.VsockCid ?? 0;
                     var tokenLine = $"{spec.GpuProxyToken} {spec.Id} {quota} {cid}\n";
-                    await File.AppendAllTextAsync(_gpuProxy.TokenFile, tokenLine, ct);
+                    await _gpuProxy.AddTokenAsync(tokenLine, ct);
 
                     // Signal daemon to reload tokens
                     var signalResult = await _executor.ExecuteAsync(
@@ -2898,6 +2898,14 @@ public class LibvirtVmManager : IVmManager
     content: |
       [Service]
       EnvironmentFile=-/etc/decloud/gpu-proxy.env
+  # GPU proxy: device files that some programs look for before they try the card. No driver stands
+  # behind them. /dev is empty at every start of the VM, so systemd makes them each time.
+  - path: /etc/tmpfiles.d/decloud-gpu.conf
+    permissions: '0644'
+    content: |
+      c /dev/nvidia0 0666 root root - 195:0
+      c /dev/nvidiactl 0666 root root - 195:255
+      c /dev/nvidia-uvm 0666 root root - 510:0
 ";
 
         var writeFilesIndex = result.IndexOf("\nwrite_files:", StringComparison.Ordinal);
@@ -3009,12 +3017,7 @@ public class LibvirtVmManager : IVmManager
       echo 'cuDNN stub installed (libcudnn.so.8)'
     fi
     ldconfig 2>/dev/null || true
-  - |
-    # Create dummy NVIDIA device nodes (needed by frameworks that stat these).
-    # These are NOT backed by a real kernel driver — they just satisfy existence checks.
-    mknod -m 666 /dev/nvidia0 c 195 0 2>/dev/null || true
-    mknod -m 666 /dev/nvidiactl c 195 255 2>/dev/null || true
-    mknod -m 666 /dev/nvidia-uvm c 510 0 2>/dev/null || true
+  - systemd-tmpfiles --create /etc/tmpfiles.d/decloud-gpu.conf || true
   - |
     # Ollama 0.18+ uses its own runner library directories under /usr/local/lib/ollama/
     # (e.g. cuda_v12/, cuda_v13/) with RUNPATH set to that directory. The runner's

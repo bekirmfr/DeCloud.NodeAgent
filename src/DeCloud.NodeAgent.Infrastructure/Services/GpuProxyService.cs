@@ -48,6 +48,28 @@ public class GpuProxyService
 
     public string TokenFile = "/var/lib/decloud/gpu-proxy-tokens";
 
+    /// <summary>
+    /// Creates the file with the VMs' keys if it is missing, and makes it readable by the node agent's
+    /// user only: a key gives its reader that VM's share of the card. Called before every write, and at
+    /// start for files that older versions left readable by everyone.
+    /// </summary>
+    internal void ProtectTokenFile()
+    {
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using (new FileStream(TokenFile, new FileStreamOptions
+               {
+                   Mode = FileMode.OpenOrCreate, Access = FileAccess.Write,
+                   Share = FileShare.ReadWrite, UnixCreateMode = ownerOnly
+               })) { }
+        File.SetUnixFileMode(TokenFile, ownerOnly);
+    }
+
+    public async Task AddTokenAsync(string line, CancellationToken ct)
+    {
+        ProtectTokenFile();
+        await File.AppendAllTextAsync(TokenFile, line, ct);
+    }
+
     /// <summary>Default vsock/TCP port the daemon listens on. Matches proto/gpu_proxy_proto.h GPU_PROXY_PORT.</summary>
     public const int DefaultPort = 9999;
     public int DaemonPort { get; set; } = DefaultPort;
@@ -383,6 +405,16 @@ public class GpuProxyService
                     "GPU proxy daemon not found at {Path}. " +
                     "Build it with: cd src/gpu-proxy && make daemon",
                     DaemonPath);
+                return false;
+            }
+
+            try
+            {
+                ProtectTokenFile();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "{Path}, the file with the VMs' keys for the GPU, can't be protected", TokenFile);
                 return false;
             }
 
