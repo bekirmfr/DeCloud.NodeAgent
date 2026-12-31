@@ -70,6 +70,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     public IReadOnlyCollection<string> HeldVmIds => _heldVmIds;
     public IReadOnlySet<string>? MovingVmIds { get; private set; }
     public IReadOnlyDictionary<string, VmLines>? VmLines { get; private set; }
+    public NodeNetwork? Network { get; private set; }
     public IReadOnlyDictionary<string, string>? VmUpgrades { get; private set; }
 
     public OrchestratorClient(
@@ -1240,6 +1241,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
 
             MovingVmIds = (data.MovingVmIds ?? []).ToHashSet();
             VmLines = data.VmLines;
+            Network = data.Network;
             VmUpgrades = data.VmUpgrades;
 
             // ── Settings drift warning ─────────────────────────────────────────
