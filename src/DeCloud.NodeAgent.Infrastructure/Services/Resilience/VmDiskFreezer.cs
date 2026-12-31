@@ -12,7 +12,7 @@ namespace DeCloud.NodeAgent.Infrastructure.Services.Resilience;
 /// overlay. Only within a <see cref="CopyRound"/>: a normal stop of the VM waits for that.
 /// </summary>
 public sealed class VmDiskFreezer(
-    ICommandExecutor executor, IQmpClient qmpClient, IOptions<LibvirtVmManagerOptions> vmOptions, ILogger<VmDiskFreezer> logger)
+    ICommandExecutor executor, IQmpClient qmpClient, IOptions<LibvirtVmManagerOptions> vmOptions, VmDiskLimits diskLimits, ILogger<VmDiskFreezer> logger)
 {
     /// <summary>An agent that was killed in the middle of a round left the VM on its overlay.</summary>
     public async Task MergeLeftoverAsync(string vmId, string diskPath)
@@ -72,9 +72,9 @@ public sealed class VmDiskFreezer(
             // Freeze → snapshot → thaw. Total freeze duration: one QMP round-trip.
             // After this call, disk.qcow2 is immutable — QEMU will never write to
             // it again until MergeOverlayAsync merges newOverlayPath back.
-            newOverlayNode = await RunUnderGuestFreezeAsync(vmId,
+            newOverlayNode = await diskLimits.WhileLiftedAsync(vmId, () => RunUnderGuestFreezeAsync(vmId,
                 () => qmpClient.CreateSnapshotAsync(vmId, driveNode, newOverlayPath, ct),
-                ct);
+                ct), ct);
 
             logger.LogInformation(
                 "VM {VmId}: snapshot taken — disk.qcow2 frozen, writes redirected to overlay node={Node}",

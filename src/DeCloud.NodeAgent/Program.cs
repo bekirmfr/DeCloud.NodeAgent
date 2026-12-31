@@ -296,6 +296,7 @@ builder.Services.AddSingleton<VmRepository>(sp =>
 // =====================================================
 builder.Services.AddSingleton(sp => new Lazy<IOrchestratorClient>(sp.GetRequiredService<IOrchestratorClient>));
 builder.Services.AddSingleton<CopyKeys>();
+builder.Services.AddSingleton<VmDiskLimits>();
 builder.Services.AddSingleton<LibvirtVmManager>();
 builder.Services.AddSingleton<IVmManager>(sp => sp.GetRequiredService<LibvirtVmManager>());
 
@@ -331,6 +332,7 @@ builder.Services.AddHostedService<VmHealthService>();
 
 // Initialize VM Manager on startup to load VMs from database
 builder.Services.AddHostedService<VmManagerInitializationService>();
+builder.Services.AddHostedService<DiskLimitStarter>();
 
 // Restart any system VMs (Relay, DHT, BlockStore) that are shut off after a node restart.
 // Must run after VmManagerInitializationService so the VM list is populated.

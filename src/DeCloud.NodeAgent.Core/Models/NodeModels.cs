@@ -25,6 +25,8 @@ public record EvaluateNodeResponse(
     public NetworkSpeed? NetworkSpeed { get; init; }
     public string? NetworkTestProblem { get; init; }
     public ProcessorSpeed? ProcessorSpeed { get; init; }
+    /// <summary>Measured by the node itself; null if that failed.</summary>
+    public DiskSpeed? DiskSpeed { get; init; }
 }
 
 /// <summary>The node was not evaluated and keeps its earlier score. The message is for its owner.</summary>

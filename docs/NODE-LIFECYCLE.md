@@ -320,7 +320,7 @@ performance tier, and determines which system VM roles it must host.
 | **Inputs** | None |
 | **State change** | None (remains ENROLLED); enriches node record with evaluation data |
 | **Precondition** | Node must be registered (JWT exists) |
-| **Side effects** | Orchestrator measures the processor and the network; computes `PerformanceEvaluation`; assigns obligations (DHT, Relay, BlockStore based on eligibility); generates obligation identity states and system VM templates; agent caches evaluation locally |
+| **Side effects** | Orchestrator measures the processor and the network; computes `PerformanceEvaluation`; assigns obligations (DHT, Relay, BlockStore based on eligibility); generates obligation identity states and system VM templates; agent caches evaluation locally, measures its disk (some seconds, 224 MB written) and sets the disk speed limit of every customer VM |
 | **Network** | `POST /api/nodes/me/processor-test`, `/api/nodes/me/network-test`, then `/api/nodes/me/evaluate` (JWT-authenticated) |
 | **Authorization** | Existing JWT — no wallet involvement |
 | **Failure mode** | Without a processor measurement from the last 15 minutes the orchestrator refuses; the node keeps its earlier score |
@@ -331,6 +331,12 @@ a few pieces to see that the answers are right: first on one core, then
 on all of them. The fastest core decides the tier, and the work of all
 cores together decides the compute points. What the node says about its
 cores and speed counts for nothing.
+
+The disk speed is measured by the node itself and only decides how fast each
+customer VM may use the disk: 4 times its part of the node's compute points,
+at most half the disk, never less than 20 MB/s and 500 operations per second.
+System VMs, copies, snapshots and exports have no limit. If the disk was
+already busy before the test, `evaluate` warns that the limits may be too low.
 
 The evaluation response includes:
 - Performance evaluation (benchmark score, points per core, performance multiplier, eligible tiers)

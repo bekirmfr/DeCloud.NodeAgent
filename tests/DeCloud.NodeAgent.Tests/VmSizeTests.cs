@@ -65,7 +65,7 @@ public sealed class VmSizeTests : IAsyncLifetime
             _repository, 
             Mock.Of<INodeStateService>(n => n.PerformanceEvaluation == new NodePerformanceEvaluation { TotalComputePoints = 40 }),
             Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
-            new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
+            new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance), VmDiskLimitsTests.Limits(_storage, 40),
             NullLogger<LibvirtVmManager>.Instance);
         await _manager.InitializeAsync();
     }
@@ -103,6 +103,8 @@ public sealed class VmSizeTests : IAsyncLifetime
         Assert.Contains("<vcpu placement=\"static\">2</vcpu>", _definition);
         Assert.Contains("<shares>2000</shares>", _definition); // 8 of the node's 40 points
         Assert.DoesNotContain("currentMemory", _definition);
+        Assert.Contains("<total_bytes_sec>52428800</total_bytes_sec>", _definition); // at most half of the 100 MB/s
+        Assert.Contains("<total_iops_sec>500</total_iops_sec>", _definition);
         var stored = (await _repository.LoadVmAsync(VmId))!.Spec;
         Assert.Equal((2, 3 * Gb, 20 * Gb, 8), (stored.VirtualCpuCores, stored.MemoryBytes, stored.DiskBytes, stored.ComputePointCost));
     }

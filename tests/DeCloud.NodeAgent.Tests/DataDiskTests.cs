@@ -78,7 +78,7 @@ public sealed class DataDiskTests : IDisposable
             _repository,
             node.Object,
             _obligations.Object, new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
-            new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
+            new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance), VmDiskLimitsTests.Limits(_storage, 16),
             NullLogger<LibvirtVmManager>.Instance);
     }
 
@@ -266,6 +266,19 @@ public sealed class DataDiskTests : IDisposable
             .Where(d => d.Attribute("device")!.Value == "disk")
             .Select(d => d.Element("source")!.Attribute("file")!.Value)
             .ToArray();
+
+    [Fact]
+    public async Task OnlyACustomersVm_HasADiskLimit_AndOnlyOnItsDisk()
+    {
+        var spec = CustomerSpec(); // 1 of the node's 16 points: a quarter of the disk
+        var customer = XDocument.Load(Path.Combine(_storage, await CreateAsync(spec), "domain.xml"));
+        var system = XDocument.Load(Path.Combine(_storage, await CreateAsync(BlockStoreSpec()), "domain.xml"));
+
+        var limit = Assert.Single(customer.Descendants("iotune"));
+        Assert.Equal("vda", limit.Parent!.Element("target")!.Attribute("dev")!.Value);
+        Assert.Equal(("26214400", "500"), (limit.Element("total_bytes_sec")!.Value, limit.Element("total_iops_sec")!.Value));
+        Assert.Empty(system.Descendants("iotune"));
+    }
 
     /// <summary>Every command succeeds, and the ones that make a file make it.</summary>
     private CommandResult Run(string command, string arguments)

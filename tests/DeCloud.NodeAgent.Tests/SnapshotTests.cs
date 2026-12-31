@@ -85,12 +85,12 @@ public sealed class SnapshotTests : IAsyncLifetime
         _vms = new LibvirtVmManager(
             commands.Object, Mock.Of<IImageManager>(), Mock.Of<ICloudInitCleaner>(), options,
             _repository, Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(() => _orchestrator.Object),
-            new GpuProxyService(commands.Object, _host.Object, NullLogger<GpuProxyService>.Instance),
+            new GpuProxyService(commands.Object, _host.Object, NullLogger<GpuProxyService>.Instance), VmDiskLimitsTests.Limits(_storage, 16),
             NullLogger<LibvirtVmManager>.Instance);
         await _vms.InitializeAsync();
         _vm = _vms.GetAllVms().Single(v => v.VmId == VmId);
         _maker = new SnapshotMaker(
-            _vms, new VmDiskFreezer(commands.Object, Mock.Of<IQmpClient>(), options, NullLogger<VmDiskFreezer>.Instance),
+            _vms, new VmDiskFreezer(commands.Object, Mock.Of<IQmpClient>(), options, VmDiskLimitsTests.Limits(_storage, 16), NullLogger<VmDiskFreezer>.Instance),
             new CopyKeys(_orchestrator.Object), _orchestrator.Object, Mock.Of<IObligationStateService>(), _host.Object, options)
         {
             SocketPath = Path.Combine(_storage, "disk.sock")
