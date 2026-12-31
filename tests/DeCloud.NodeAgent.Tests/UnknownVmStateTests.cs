@@ -65,7 +65,7 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
             }),
             _repository, Mock.Of<INodeStateService>(),
             Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
-            new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
+            new GpuProxyService(_commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance), VmDiskLimitsTests.Limits(_storage, 16),
             NullLogger<LibvirtVmManager>.Instance);
     }
 

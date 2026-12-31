@@ -2447,7 +2447,7 @@ cmd_evaluate() {
         fi
     fi
 
-    log_info "Measuring the processor and the network, then evaluating. This takes one to two minutes..."
+    log_info "Measuring the processor, the network and the disk, and evaluating. This takes one to two minutes..."
     echo ""
 
     # Not api_post: it keeps the reason of a failure to itself.
@@ -2484,6 +2484,19 @@ cmd_evaluate() {
                 "  Download:         \(.downloadBitsPerSecond | mbps) Mbps", "  Upload:           \(.uploadBitsPerSecond | mbps) Mbps"'
         else
             log_warn "Not measured: $(echo "$result" | jq -r '.networkTestProblem // "unknown reason"'). An earlier result stays."
+        fi
+
+        echo ""
+        echo -e "${BOLD}Disk speed, measured by this node:${NC}"
+        if echo "$result" | jq -e '.diskSpeed' >/dev/null; then
+            echo "$result" | jq -r '.diskSpeed |
+                "  Large files:      \(.bytesPerSecond / 1048576 | round) MB/s", "  Small saves:      \(.operationsPerSecond) per second"'
+            if echo "$result" | jq -e '.diskSpeed.wasBusy' >/dev/null; then
+                log_warn "The disk was already busy before the test, so the result may be too low."
+                log_info "Customer VMs get their disk speed limits from it. Evaluate again at a quiet time."
+            fi
+        else
+            log_warn "Not measured, so the disk speed limits of the VMs stay as they are. The reason is in the log: sudo $SCRIPT_NAME logs --journal -n 50"
         fi
 
         local oblig_count; oblig_count=$(echo "$result" | jq '.obligations // [] | length')

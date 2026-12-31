@@ -41,6 +41,7 @@ public class LibvirtVmManager : IVmManager
     private readonly LibvirtVmManagerOptions _options;
     private readonly VmRepository _repository;
     private readonly GpuProxyService _gpuProxy;
+    private readonly VmDiskLimits _diskLimits;
     private readonly bool _isWindows;
     private readonly bool _isWsl2;
 
@@ -77,6 +78,7 @@ public class LibvirtVmManager : IVmManager
         IObligationStateService obligationState,
         Lazy<IOrchestratorClient> orchestrator, // which itself needs the VMs
         GpuProxyService gpuProxy,
+        VmDiskLimits diskLimits,
         ILogger<LibvirtVmManager> logger)
     {
         _executor = executor;
@@ -86,6 +88,7 @@ public class LibvirtVmManager : IVmManager
         _obligationState = obligationState;
         _orchestrator = orchestrator;
         _gpuProxy = gpuProxy;
+        _diskLimits = diskLimits;
         _logger = logger;
         _options = options.Value;
         _repository = repository;
@@ -1527,7 +1530,8 @@ public class LibvirtVmManager : IVmManager
         var xml = XDocument.Parse(definition.StandardOutput);
         var disk = xml.Descendants("disk").First(d => (string?)d.Attribute("device") == "disk")
             .Element("source")!.Attribute("file")!.Value;
-        SetSize(xml, size, CpuShares(size.ComputePointCost, _nodeState.PerformanceEvaluation?.TotalComputePoints ?? 0));
+        SetSize(xml, size, CpuShares(size.ComputePointCost, _nodeState.PerformanceEvaluation?.TotalComputePoints ?? 0),
+            _diskLimits.For(instance.Spec.Category, size.ComputePointCost));
 
         var error = await ApplySizeAsync(instance, size, xml.ToString(), disk, ct);
         if (error == null)
@@ -1579,13 +1583,18 @@ public class LibvirtVmManager : IVmManager
         return null;
     }
 
-    internal static void SetSize(XDocument definition, VmSize size, int cpuShares)
+    internal static void SetSize(XDocument definition, VmSize size, int cpuShares, DiskLimit? diskLimit)
     {
         var domain = definition.Root!;
         domain.Element("vcpu")!.ReplaceWith(new XElement("vcpu", new XAttribute("placement", "static"), size.VirtualCpuCores));
         domain.Element("currentMemory")?.Remove(); // without it, a VM has all its memory
         domain.Element("memory")!.ReplaceWith(new XElement("memory", new XAttribute("unit", "bytes"), size.MemoryBytes));
         domain.Element("cputune")?.Element("shares")?.SetValue(cpuShares);
+
+        if (diskLimit == null) return;
+        var disk = domain.Descendants("disk").First(d => (string?)d.Attribute("device") == "disk");
+        disk.Element("iotune")?.Remove();
+        disk.Add(IoTune(diskLimit));
     }
 
     public async Task<bool> SetAutostartAsync(string vmId, bool enabled, CancellationToken ct = default)
@@ -3310,6 +3319,10 @@ public class LibvirtVmManager : IVmManager
                 </hostdev>";
     }
 
+    private static XElement IoTune(DiskLimit limit) => new("iotune",
+        new XElement("total_bytes_sec", limit.BytesPerSecond),
+        new XElement("total_iops_sec", limit.OperationsPerSecond));
+
     /// <summary>A VM's weight when VMs compete for the CPU: its part of the node's points.</summary>
     private static int CpuShares(int points, double nodePoints)
     {
@@ -3621,7 +3634,7 @@ public class LibvirtVmManager : IVmManager
                 <disk type='file' device='disk'>
                   <driver name='qemu' type='qcow2'/>
                   <source file='{diskPath}'/>
-                  <target dev='vda' bus='virtio'/>
+                  <target dev='vda' bus='virtio'/>{(_diskLimits.For(spec.Category, spec.ComputePointCost) is { } diskLimit ? IoTune(diskLimit) : "")}
                 </disk>{dataDisk}{cloudInitDisk}
                 <interface type='network'>
                   <source network='default'/>

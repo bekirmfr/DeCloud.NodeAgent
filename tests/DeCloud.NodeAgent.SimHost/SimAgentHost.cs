@@ -35,6 +35,7 @@ public static class SimAgentHost
     private static readonly HashSet<string> HostOnlyBackgroundServices = new(StringComparer.Ordinal)
     {
         "VmManagerInitializationService",   // needs concrete LibvirtVmManager
+        "DiskLimitStarter",                  // qemu-img, virsh
         "GpuProxyStartupService",
         "SystemVmWatchdogService",           // virsh, ip
         "VmReadinessMonitor",                // virsh qemu-agent-command; fake VMs report readiness themselves

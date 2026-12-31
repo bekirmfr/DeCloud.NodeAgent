@@ -16,15 +16,21 @@ public class OrchestratorController : ControllerBase
 {
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly INodeStateService _nodeStateService;
+    private readonly VmDiskLimits _diskLimits;
+    private readonly IVmManager _vmManager;
     private readonly ILogger<NodeController> _logger;
 
     public OrchestratorController(
         IOrchestratorClient orchestratorClient,
         INodeStateService nodeStateService,
+        VmDiskLimits diskLimits,
+        IVmManager vmManager,
         ILogger<NodeController> logger)
     {
         _orchestratorClient = orchestratorClient;
         _nodeStateService = nodeStateService;
+        _diskLimits = diskLimits;
+        _vmManager = vmManager;
         _logger = logger;
     }
 
@@ -109,7 +115,11 @@ public class OrchestratorController : ControllerBase
         {
             return StatusCode(502, "Evaluation failed — could not reach orchestrator.");
         }
-        return Ok(evaluation);
+
+        // The points changed, so every VM's part of the disk did too.
+        var disk = await _diskLimits.MeasureAsync(ct);
+        await _diskLimits.ApplyAsync(_vmManager.GetAllVms(), ct);
+        return Ok(evaluation with { DiskSpeed = disk });
     }
 
     /// <summary>

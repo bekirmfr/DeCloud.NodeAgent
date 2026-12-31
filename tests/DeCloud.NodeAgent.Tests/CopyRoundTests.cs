@@ -49,7 +49,7 @@ public sealed class CopyRoundTests : IAsyncLifetime
                 ReconcileOnStartup = false,
             }),
             _repository, Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
-            new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance),
+            new GpuProxyService(commands.Object, Mock.Of<IResourceDiscoveryService>(), NullLogger<GpuProxyService>.Instance), VmDiskLimitsTests.Limits(_storage, 16),
             NullLogger<LibvirtVmManager>.Instance);
         await _manager.InitializeAsync();
     }
@@ -146,7 +146,7 @@ public sealed class CopyRoundTests : IAsyncLifetime
         qmp.Setup(q => q.GuestAgentPingAsync(VmId, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         qmp.Setup(q => q.FsFreezeAsync(VmId, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("timed out"));
         var freezer = new VmDiskFreezer(
-            Mock.Of<ICommandExecutor>(), qmp.Object, Options.Create(new LibvirtVmManagerOptions()), NullLogger<VmDiskFreezer>.Instance);
+            Mock.Of<ICommandExecutor>(), qmp.Object, Options.Create(new LibvirtVmManagerOptions()), VmDiskLimitsTests.Limits(_storage, 16), NullLogger<VmDiskFreezer>.Instance);
 
         await freezer.RunUnderGuestFreezeAsync(VmId, () => Task.FromResult(0), default);
 

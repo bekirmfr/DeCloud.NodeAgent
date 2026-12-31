@@ -184,10 +184,10 @@ public sealed class VmExportTests : IDisposable
             commands.Object, Mock.Of<IImageManager>(), Mock.Of<ICloudInitCleaner>(), options, repository,
             Mock.Of<Core.Interfaces.State.INodeStateService>(),
             Mock.Of<Core.Interfaces.State.IObligationStateService>(), new Lazy<IOrchestratorClient>(Mock.Of<IOrchestratorClient>),
-            new GpuProxyService(commands.Object, resources.Object, NullLogger<GpuProxyService>.Instance), NullLogger<LibvirtVmManager>.Instance);
+            new GpuProxyService(commands.Object, resources.Object, NullLogger<GpuProxyService>.Instance), VmDiskLimitsTests.Limits(_storage, 16), NullLogger<LibvirtVmManager>.Instance);
         await manager.InitializeAsync();
         var maker = new VmImageMaker(
-            manager, new VmDiskFreezer(commands.Object, Mock.Of<IQmpClient>(), options, NullLogger<VmDiskFreezer>.Instance), resources.Object, options);
+            manager, new VmDiskFreezer(commands.Object, Mock.Of<IQmpClient>(), options, VmDiskLimitsTests.Limits(_storage, 16), NullLogger<VmDiskFreezer>.Instance), resources.Object, options);
 
         Assert.Equal("52:54:00:ab:cd:ef", await maker.MakeAsync(manager.GetAllVms().Single(), In("image"), default));
 
