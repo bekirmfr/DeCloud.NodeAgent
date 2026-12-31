@@ -242,6 +242,12 @@ public class VmInstance
     public DateTime? StartedAt { get; set; }
     public DateTime? StoppedAt { get; set; }
     public DateTime LastHeartbeat { get; set; }
+
+    /// <summary>
+    /// Since when the VM has given no sign of life. The time before its last start doesn't count:
+    /// a VM that was off for hours, or hung and was started again, is not silent while it boots.
+    /// </summary>
+    public DateTime SilentSince => StartedAt is { } started && started > LastHeartbeat ? started : LastHeartbeat;
 }
 
 /// <summary>

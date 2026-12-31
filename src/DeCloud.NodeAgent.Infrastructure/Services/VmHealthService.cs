@@ -101,7 +101,7 @@ namespace DeCloud.NodeAgent.Infrastructure.Services
                                 continue;
                             }
 
-                            var timeSinceLastHeartbeat = DateTime.UtcNow - vm.LastHeartbeat;
+                            var timeSinceLastHeartbeat = DateTime.UtcNow - vm.SilentSince;
                             // Only reboot a VM whose libvirt domain is actually Running — a
                             // hung guest (domain up, guest-agent silent). A Stopped domain with
                             // a stale heartbeat was stopped deliberately (owner/admin) or
