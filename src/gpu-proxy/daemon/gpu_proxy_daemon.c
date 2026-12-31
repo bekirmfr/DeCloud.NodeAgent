@@ -857,8 +857,9 @@ static int handle_get_device_count(int fd)
                          &resp, sizeof(resp));
 }
 
-static int handle_get_device_properties(int fd, const void *payload, uint32_t len)
+static int handle_get_device_properties(ConnectionCtx *ctx, const void *payload, uint32_t len)
 {
+    int fd = ctx->fd;
     GpuGetDevicePropertiesRequest req;
     if (len < sizeof(req)) {
         return send_response(fd, GPU_CMD_GET_DEVICE_PROPERTIES, -1, NULL, 0);
@@ -874,6 +875,9 @@ static int handle_get_device_properties(int fd, const void *payload, uint32_t le
     if (err == cudaSuccess) {
         strncpy(resp.name, props.name, sizeof(resp.name) - 1);
         resp.total_global_mem                = props.totalGlobalMem;
+        /* The VM's share is its card, as in handle_mem_get_info. */
+        if (ctx->memory_quota > 0 && resp.total_global_mem > ctx->memory_quota)
+            resp.total_global_mem            = ctx->memory_quota;
         resp.shared_mem_per_block            = props.sharedMemPerBlock;
         resp.regs_per_block                  = props.regsPerBlock;
         resp.warp_size                       = props.warpSize;
@@ -2778,7 +2782,7 @@ static void *connection_handler(void *arg)
             rc = handle_get_device_count(fd);
             break;
         case GPU_CMD_GET_DEVICE_PROPERTIES:
-            rc = handle_get_device_properties(fd, buf, hdr.payload_len);
+            rc = handle_get_device_properties(ctx, buf, hdr.payload_len);
             break;
         case GPU_CMD_SET_DEVICE:
             rc = handle_set_device(fd, buf, hdr.payload_len);

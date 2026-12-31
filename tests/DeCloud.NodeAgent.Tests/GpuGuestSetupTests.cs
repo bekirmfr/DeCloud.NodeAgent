@@ -29,8 +29,16 @@ public class GpuGuestSetupTests
 
     [Fact]
     public void A_service_that_the_Ollama_installer_adds_later_uses_the_card() =>
-        Assert.StartsWith("[Service]\nEnvironmentFile=-/etc/decloud/gpu-proxy.env\n",
+        Assert.Equal("[Service]\nEnvironmentFile=-/etc/decloud/gpu-proxy.env",
             ContentOf("/etc/systemd/system/ollama.service.d/gpu-proxy.conf"));
+
+    [Fact]
+    public void The_device_files_are_made_at_every_start_of_the_VM()
+    {
+        Assert.StartsWith("c /dev/nvidia0 0666 root root - 195:0\nc /dev/nvidiactl 0666 root root - 195:255\n" +
+                          "c /dev/nvidia-uvm 0666 root root - 510:0\n", ContentOf("/etc/tmpfiles.d/decloud-gpu.conf"));
+        Assert.Contains("  - systemd-tmpfiles --create /etc/tmpfiles.d/decloud-gpu.conf || true\n", Yaml.ReplaceLineEndings("\n"));
+    }
 
     [Fact]
     public void The_key_is_not_in_the_profile() => Assert.DoesNotContain("secret", ContentOf("/etc/profile.d/gpu-proxy.sh"));

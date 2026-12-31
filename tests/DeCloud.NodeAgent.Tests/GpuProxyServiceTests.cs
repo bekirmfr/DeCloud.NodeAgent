@@ -40,6 +40,33 @@ public class GpuProxyServiceTests
         Assert.False(_service.IsRunning);
     }
 
+    /// <summary>A key gives its reader that VM's share of the card, so other users of the machine can't have it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_the_owner_reads_the_file_with_the_keys(bool leftOpenByAnOlderVersion)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            _service.TokenFile = Path.Combine(folder.FullName, "tokens");
+            if (leftOpenByAnOlderVersion)
+            {
+                File.WriteAllText(_service.TokenFile, "old vm-1 0 0\n");
+                File.SetUnixFileMode(_service.TokenFile, (UnixFileMode)0b110_100_100);
+            }
+
+            await _service.AddTokenAsync("new vm-2 0 0\n", default);
+
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_service.TokenFile));
+            Assert.Equal((leftOpenByAnOlderVersion ? "old vm-1 0 0\n" : "") + "new vm-2 0 0\n", File.ReadAllText(_service.TokenFile));
+        }
+        finally
+        {
+            folder.Delete(true);
+        }
+    }
+
     [Fact]
     public async Task EnsureStartedAsync_ReturnsTrue_WhenAlreadyRunning()
     {
