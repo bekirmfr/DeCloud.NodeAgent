@@ -294,13 +294,19 @@ all-shims-compat: | $(BUILD_DIR)
 # Tests: no CUDA dependency — runs on any machine
 # ----------------------------------------------------------------
 TEST_PROTO := $(BUILD_DIR)/test_proto
+TEST_WAITS := $(BUILD_DIR)/test_waits
 
-test: $(TEST_PROTO)
+test: $(TEST_PROTO) $(TEST_WAITS)
 	@echo "Running protocol tests..."
 	@./$(TEST_PROTO)
+	@echo "Which questions does the guest library send?"
+	@./$(TEST_WAITS)
 
 $(TEST_PROTO): tests/test_proto.c proto/gpu_proxy_proto.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -o $@ $<
+
+$(TEST_WAITS): tests/test_waits.c shim/cuda_shim.c $(TRANSPORT_DEPS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
 
 # ----------------------------------------------------------------
 $(BUILD_DIR):
