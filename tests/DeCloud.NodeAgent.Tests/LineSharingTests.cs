@@ -71,6 +71,23 @@ public class LineSharingTests
         Assert.Contains("ceil 10000000000bit", Class(rules, "vms-in", "1:3"));
     }
 
+    [Theory]
+    [InlineData(200, 50, 45_125_000)]    // less than it can send, so that the nodes behind it wait for their turn before it
+    [InlineData(20, 50, 19_000_000)]     // the download is the slower one: nothing to do
+    [InlineData(200, null, 190_000_000)] // not measured
+    public async Task A_relay_gets_a_bit_less_than_it_can_send_and_no_other_vm_does(int down, int? up, long most)
+    {
+        Vm("relay", "vnet0", VmCategory.System); Vm("store", "vnet1", VmCategory.System);
+        _vms[0].Spec.Role = VmRole.Relay;
+        var network = new NodeNetwork(down * 1_000_000L, up * 1_000_000L, []);
+        await Sharing().ShareAsync(network, [("vnet0", "5"), ("vnet1", "6")], default);
+
+        var rules = _calls.Single(c => c.Contains("qdisc add"));
+        Assert.Contains($"ceil {most}bit", Class(rules, "vms-in", "1:2"));
+        Assert.Contains($"ceil {down * 950_000L}bit", Class(rules, "vms-in", "1:3"));
+        Assert.Equal(Class(rules, "vms-out", "1:2").Replace("1:2", "1:3"), Class(rules, "vms-out", "1:3"));
+    }
+
     [Fact]
     public async Task A_vm_nobody_named_gets_the_slowest_plan_and_the_nodes_own_work_no_limit()
     {
