@@ -26,6 +26,13 @@ public sealed partial class LineSharing(
     private const string ToVms = "vms-in", FromVms = "vms-out";
     private const double Usable = 0.95;
 
+    /// <summary>
+    /// A relay sends on what it gets, so it may get a bit less than it can send. Then what is too much
+    /// waits before the relay, where each node behind it has a tunnel of its own and so an equal turn.
+    /// After the relay, all that goes to the server is in one tunnel, and the loudest node would win.
+    /// </summary>
+    private const double RelayTakes = 0.95;
+
     /// <summary>For a line that was never measured: more than any has, so that only the VMs' own limits count.</summary>
     private const long Unknown = 10_000_000_000;
 
@@ -41,7 +48,7 @@ public sealed partial class LineSharing(
     /// </summary>
     private static readonly int[] OwnPorts = [5100, GpuProxyService.DefaultPort];
 
-    internal sealed record Card(string Device, VmNetworkPlan Plan);
+    internal sealed record Card(string Device, VmNetworkPlan Plan, bool IsRelay = false);
 
     /// <summary>What was asked for when nothing was left to do; what tc was told; why that failed.</summary>
     private string? _settled, _applied, _problem;
@@ -84,7 +91,7 @@ public sealed partial class LineSharing(
             var list = await executor.ExecuteAsync("virsh", $"domiflist {vm.VmId}", ct);
             var name = list.Success ? DeviceName().Match(list.StandardOutput).Value : "";
             if (devices.Any(d => d.Name == name))
-                cards.Add(new Card(name, PlanOf(vm, network)));
+                cards.Add(new Card(name, PlanOf(vm, network), vm.Spec.Role == VmRole.Relay));
         }
 
         // A VM that is only just starting may be on the bridge and not known yet: look again next time.
@@ -175,8 +182,10 @@ public sealed partial class LineSharing(
             rules.Append($"class add dev {queue} parent 1: classid 1:1 htb rate {line}bit {Burst(line)} quantum 60000\n");
             for (var i = 0; i < cards.Count; i++)
             {
-                var (device, plan) = cards[i];
+                var (device, plan, isRelay) = cards[i];
                 var most = Math.Min(line, plan.MaxMbps * 1_000_000L ?? line);
+                if (isRelay && queue == ToVms && network.UploadBitsPerSecond is > 0 and var upload)
+                    most = Math.Min(most, (long)(upload * Usable * RelayTakes));
                 var part = Math.Clamp(line / shares * plan.Share, 8000, most);
                 var id = $"1:{i + 2:x}";
                 rules.Append($"class add dev {queue} parent 1:1 classid {id} htb rate {part}bit ceil {most}bit {Burst(most)} quantum {1514 * plan.Share}\n");
