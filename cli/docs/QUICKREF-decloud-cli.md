@@ -54,7 +54,7 @@ sudo cp decloud /usr/local/bin/
 sudo chmod +x /usr/local/bin/decloud
 
 # 2. Verify installation
-decloud --version
+decloud cli-version
 
 # 3. Authenticate
 sudo decloud login
