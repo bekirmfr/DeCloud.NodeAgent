@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>DeCloud.NodeAgent</RootNamespace>
+    <!-- The default for web programs sets memory aside per processor core. This one does little work on a host whose memory is for VMs. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
