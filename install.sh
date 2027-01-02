@@ -2114,8 +2114,8 @@ install_decloud_cli() {
     mv "${cli_dest}.tmp" "$cli_dest"
     
     # Verify CLI works
-    if decloud cli-version &> /dev/null; then
-        local cli_version=$(decloud cli-version 2>/dev/null | grep -oP 'v\K[\d.]+')
+    if decloud version --cli &> /dev/null; then
+        local cli_version=$(decloud version --cli 2>/dev/null | grep -oP 'v\K[\d.]+')
         log_success "DeCloud CLI installed (v${cli_version})"
     else
         # Version check might fail on first install, that's OK
