@@ -85,7 +85,10 @@ public sealed partial class LineSharing(
         if (_counted is { } before)
         {
             var seconds = Stopwatch.GetElapsedTime(before.At, at).TotalSeconds;
-            speed.Next((got - before.Got) * 8 / seconds, (sent - before.Sent) * 8 / seconds, ping);
+            var (down, up) = ((got - before.Got) * 8 / seconds, (sent - before.Sent) * 8 / seconds);
+            speed.Next(down, up, ping);
+            logger.LogDebug("Line: {Down:F1}/{Up:F1} Mbps, ping {Ping:F0} ms, now at most {MostDown:F1}/{MostUp:F1} Mbps",
+                down / 1e6, up / 1e6, ping, speed.Limits.Down / 1e6, speed.Limits.Up / 1e6);
             await ChangeAsync(ct);
         }
         _counted = (got, sent, at);
