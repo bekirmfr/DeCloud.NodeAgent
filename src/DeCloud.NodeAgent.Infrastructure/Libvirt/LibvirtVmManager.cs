@@ -3569,6 +3569,18 @@ public class LibvirtVmManager : IVmManager
             : "";
 
         // ========================================
+        // FREE MEMORY GOES BACK TO THE HOST (customer VMs)
+        // ========================================
+        // Without this the host keeps every page a VM has ever touched, also when the VM
+        // no longer uses it. The VM may take its full memory again at any time, so the
+        // memory given back is NOT room for more VMs.
+        // Not with a whole graphics card: the card needs the VM's memory to stay in place.
+        var balloonXml = spec.Category == VmCategory.System || hasGpuPassthrough
+            ? ""
+            : @"
+                <memballoon model='virtio' freePageReporting='on'/>";
+
+        // ========================================
         // COMPLETE LIBVIRT XML
         // ========================================
         var kvmAvailable = File.Exists("/dev/kvm");
@@ -3628,7 +3640,7 @@ public class LibvirtVmManager : IVmManager
                 </video>
                 <rng model='virtio'>
                   <backend model='random'>/dev/urandom</backend>
-                </rng>{watchdogXml}{gpuPassthroughXml}{vsockXml}{sharedFsXml}
+                </rng>{balloonXml}{watchdogXml}{gpuPassthroughXml}{vsockXml}{sharedFsXml}
                 <channel type='unix'>
                   <source mode='bind' path='/var/lib/libvirt/qemu/channel/target/{spec.Id}.org.qemu.guest_agent.0'/>
                   <target type='virtio' name='org.qemu.guest_agent.0'/>

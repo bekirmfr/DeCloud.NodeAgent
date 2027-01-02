@@ -280,6 +280,22 @@ public sealed class DataDiskTests : IDisposable
         Assert.Empty(system.Descendants("iotune"));
     }
 
+    /// <summary>A card passed through whole needs the VM's memory to stay in place.</summary>
+    [Fact]
+    public async Task ACustomersVm_GivesFreeMemoryBack_UnlessItHasAWholeGraphicsCard()
+    {
+        var withCard = CustomerSpec();
+        withCard.GpuPciAddress = "0000:01:00.0";
+
+        Assert.Equal("on", FreePagesOf(await CreateAsync(CustomerSpec())));
+        Assert.Null(FreePagesOf(await CreateAsync(withCard)));
+        Assert.Null(FreePagesOf(await CreateAsync(BlockStoreSpec())));
+    }
+
+    private string? FreePagesOf(string vmId) =>
+        XDocument.Load(Path.Combine(_storage, vmId, "domain.xml")).Descendants("memballoon").SingleOrDefault()
+            ?.Attribute("freePageReporting")?.Value;
+
     /// <summary>Every command succeeds, and the ones that make a file make it.</summary>
     private CommandResult Run(string command, string arguments)
     {
