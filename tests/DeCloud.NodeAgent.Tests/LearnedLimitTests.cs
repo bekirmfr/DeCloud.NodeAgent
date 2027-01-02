@@ -1,0 +1,171 @@
+using DeCloud.NodeAgent.Infrastructure.Services;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace DeCloud.NodeAgent.Tests;
+
+/// <summary>The limit on a simulated line, second by second.</summary>
+public class LearnedLimitTests(ITestOutputHelper output)
+{
+    /// <summary>A line with a queue at the provider, as deep as <c>QueueMs</c>, and VMs that want <c>Wanted</c> Mbps.</summary>
+    private sealed class Line(double mbps, double startMbps)
+    {
+        public double Mbps = mbps, Wanted = 1000, PingMs = 180, Jitter = 5, QueueMs = 300, Others;
+        private readonly LineLearner _learner = new((long)(startMbps * 1e6), 10_000_000);
+        public LearnedLimit Limit => _learner.Down;
+        private readonly Random _random = new(1);
+        private double _sending, _waiting;
+        public double Through { get; private set; }
+        public double WaitingMs => _waiting / Mbps * 1000;
+
+        public void Second()
+        {
+            var may = Math.Min(Wanted, Limit.Limit / 1e6);
+            _sending = Math.Min(may, Math.Max(0.3, _sending) * 1.5 + 0.2); // connections get faster step by step
+            _waiting = Math.Clamp(_waiting + _sending + Others - Mbps, 0, QueueMs / 1000 * Mbps);
+            Through = Math.Min(_sending, Math.Max(Mbps - Others, Mbps * _sending / (_sending + Others + 0.001))) * (1 - _random.NextDouble() * 0.04);
+            if (_sending > Mbps) _sending = Math.Max(Through, _sending * 0.8); // losses slow them down
+            var ping = PingMs + WaitingMs + _random.NextDouble() * Jitter + (_random.Next(10) == 0 ? Jitter * 10 : 0);
+            _learner.Next(Through * 1e6, Through * 1e6 * 0.02, ping);
+        }
+
+        public int SecondsUntil(Func<bool> reached, int atMost)
+        {
+            for (var s = 1; s <= atMost; s++)
+            {
+                Second();
+                if (reached()) return s;
+            }
+            return int.MaxValue;
+        }
+
+        public (double Through, double Limit, double Waiting, double HighestLimit) Average(int seconds)
+        {
+            double through = 0, limit = 0, waiting = 0, highest = 0;
+            for (var s = 0; s < seconds; s++)
+            {
+                Second();
+                through += Through; limit += Limit.Limit / 1e6; waiting += WaitingMs;
+                highest = Math.Max(highest, Limit.Limit / 1e6);
+            }
+            return (through / seconds, limit / seconds, waiting / seconds, highest);
+        }
+    }
+
+    private void Say(string what, object value) => output.WriteLine($"{what}: {value}");
+
+    [Theory]
+    [InlineData(20, 2, 300, 5)]     // MSI, 2 January
+    [InlineData(20, 1, 300, 30)]    // a phone network, whose pings jump
+    [InlineData(60, 10, 0, 5)]      // a provider that throws away what is too much, without a queue
+    [InlineData(600, 50, 100, 2)]
+    public void It_finds_the_speed_of_the_line_and_stays_near_it(double mbps, double start, double queue, double jitter)
+    {
+        var line = new Line(mbps, start) { QueueMs = queue, Jitter = jitter };
+
+        var found = line.SecondsUntil(() => line.Through >= mbps * 0.85, 120);
+        line.Average(30);
+        var then = line.Average(600);
+
+        Say($"{mbps} from {start}", $"found after {found} s, then {then}");
+        Assert.InRange(found, 1, 90);
+        Assert.InRange(then.Through, mbps * 0.85, mbps);
+        Assert.InRange(then.Limit, mbps * 0.85, mbps * 1.1);
+        Assert.InRange(then.Waiting, 0, 60);
+    }
+
+    [Fact]
+    public void When_the_line_gets_slower_it_follows_and_when_it_is_fast_again_too()
+    {
+        var line = new Line(60, 57);
+        line.Average(60);
+
+        line.Mbps = 10;
+        var down = line.SecondsUntil(() => line.Limit.Limit < 12e6, 300);
+        line.Average(30);
+        var then = line.Average(300);
+        line.Mbps = 60;
+        var up = line.SecondsUntil(() => line.Through > 50, 300);
+
+        Say("slower", $"down after {down} s, then {then}, up after {up} s");
+        Assert.InRange(down, 1, 60);
+        Assert.InRange(then.Through, 8, 10);
+        Assert.InRange(up, 1, 150);
+    }
+
+    [Fact]
+    public void Quiet_vms_change_nothing()
+    {
+        var line = new Line(60, 30) { Wanted = 3, Jitter = 20 };
+        line.Average(600);
+        Assert.Equal(30_000_000, line.Limit.Limit);
+    }
+
+    [Fact]
+    public void Another_line_that_is_farther_away_is_not_taken_for_a_full_one_for_long()
+    {
+        var line = new Line(20, 19) { PingMs = 40 };
+        line.Average(60);
+        line.PingMs = 250;
+        line.Average(120);
+        var then = line.Average(120);
+        Say("farther", then);
+        Assert.InRange(then.Through, 16, 20);
+    }
+
+    [Fact]
+    public void Other_programs_slow_the_vms_down_but_dont_stop_them()
+    {
+        var line = new Line(20, 19);
+        line.Average(60);
+        line.Others = 12;
+        line.Average(60);
+        var then = line.Average(60);
+        Say("next to others", then);
+        Assert.InRange(then.Through, 4, 9);
+        line.Others = 0;
+        Assert.InRange(line.SecondsUntil(() => line.Through > 16, 120), 1, 120);
+    }
+
+    [Fact]
+    public void A_better_test_result_raises_it_and_a_worse_one_doesnt_lower_it()
+    {
+        var limit = new LearnedLimit(5_000_000);
+        limit.AtLeast(2_000_000);
+        Assert.Equal(5_000_000, limit.Limit);
+        limit.AtLeast(20_000_000);
+        Assert.Equal(20_000_000, limit.Limit);
+    }
+
+    [Fact]
+    public void Without_pings_the_limit_stays_as_it_was_measured()
+    {
+        var line = new LineLearner(5_000_000, 5_000_000);
+        for (var s = 0; s < 60; s++) line.Next(4_990_000, 4_990_000, null);
+        Assert.Equal((5_000_000, 5_000_000), (line.Down.Limit, line.Up.Limit));
+    }
+
+    [Fact]
+    public void Only_the_direction_that_is_full_goes_down()
+    {
+        var line = new LineLearner(20_000_000, 20_000_000);
+        for (var s = 0; s < 10; s++) line.Next(1_500_000, 1_000_000, 40);
+        for (var s = 0; s < 5; s++) line.Next(19_000_000, 1_500_000, 300);
+        Assert.True(line.Down.Limit < 20_000_000);
+        Assert.Equal(20_000_000, line.Up.Limit);
+    }
+
+    [Fact]
+    public void Pings_that_are_lost_or_slow_once_say_nothing()
+    {
+        var pings = new PingWatch();
+        foreach (var ms in new double?[] { 40, 41, 900, null, 42 }) pings.Add(ms, quiet: true);
+        Assert.True(pings.Knows);
+        Assert.False(pings.Slow);
+        foreach (var ms in new double?[] { 400, 300, 500, 450 }) pings.Add(ms, quiet: false);
+        Assert.True(pings.Slow);
+        for (var i = 0; i < 5; i++) pings.Add(null, quiet: false);
+        Assert.False(pings.Knows);
+        Assert.False(pings.Slow);
+    }
+}

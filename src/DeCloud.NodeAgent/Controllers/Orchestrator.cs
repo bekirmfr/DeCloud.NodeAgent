@@ -17,6 +17,8 @@ public class OrchestratorController : ControllerBase
     private readonly IOrchestratorClient _orchestratorClient;
     private readonly INodeStateService _nodeStateService;
     private readonly VmDiskLimits _diskLimits;
+    private readonly LineSpeed _lineSpeed;
+    private readonly DownloadProbe _downloadProbe;
     private readonly IVmManager _vmManager;
     private readonly ILogger<NodeController> _logger;
 
@@ -24,12 +26,16 @@ public class OrchestratorController : ControllerBase
         IOrchestratorClient orchestratorClient,
         INodeStateService nodeStateService,
         VmDiskLimits diskLimits,
+        LineSpeed lineSpeed,
+        DownloadProbe downloadProbe,
         IVmManager vmManager,
         ILogger<NodeController> logger)
     {
         _orchestratorClient = orchestratorClient;
         _nodeStateService = nodeStateService;
         _diskLimits = diskLimits;
+        _lineSpeed = lineSpeed;
+        _downloadProbe = downloadProbe;
         _vmManager = vmManager;
         _logger = logger;
     }
@@ -119,7 +125,8 @@ public class OrchestratorController : ControllerBase
         // The points changed, so every VM's part of the disk did too.
         var disk = await _diskLimits.MeasureAsync(ct);
         await _diskLimits.ApplyAsync(_vmManager.GetAllVms(), ct);
-        return Ok(evaluation with { DiskSpeed = disk });
+        await _downloadProbe.RunAsync(ct);
+        return Ok(evaluation with { DiskSpeed = disk, LearnedSpeed = _lineSpeed.Now });
     }
 
     /// <summary>

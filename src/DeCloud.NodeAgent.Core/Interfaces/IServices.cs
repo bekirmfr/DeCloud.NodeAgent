@@ -474,6 +474,9 @@ public interface IOrchestratorClient
     /// </summary>
     NodeNetwork? Network { get; }
 
+    /// <summary>The orchestrator's host name or address.</summary>
+    string Host { get; }
+
     /// <summary>
     /// By VM id, the id of the upgrade that a VM on this node is in, from the latest heartbeat
     /// response. Null before the first one, and with an older orchestrator.
