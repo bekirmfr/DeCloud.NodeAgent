@@ -2660,6 +2660,9 @@ public class LibvirtVmManager : IVmManager
                     "packages: []\n" +
                     "runcmd: []\n" +
                     "write_files: []\n" +
+                    // The password login stays as it is on the disk. Without this line, cloud-init
+                    // takes the image's own setting, which is "no" on Alpine and Fedora.
+                    "ssh_pwauth: null\n" +
                     "bootcmd:\n" +
                     // Remove MAC-bound netplan before networkd starts — overlay netplan
                     // contains the source node's MAC address which causes network-online.target
