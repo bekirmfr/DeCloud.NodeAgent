@@ -179,6 +179,18 @@ public class LearnedLimitTests(ITestOutputHelper output)
         Assert.Equal(54_000_000, limit.Proven);
     }
 
+    /// <summary>Found in the lab: it went lower a second time while the queue was already getting shorter.</summary>
+    [Fact]
+    public void While_the_queue_gets_shorter_it_doesnt_go_lower_again()
+    {
+        var line = new LineLearner(13_700_000, 54_000_000, usualPing: 1);
+        foreach (var ms in new[] { 297, 284, 288, 293, 301, 300 }) line.Next(9_600_000, 100_000, ms);
+        var first = line.Down.Limit;
+        foreach (var ms in new[] { 262, 254, 217, 160, 102, 44, 0 }) line.Next(8_400_000, 100_000, ms);
+        Assert.InRange(first, 8_000_000, 9_000_000);
+        Assert.Equal(first, line.Down.Limit);
+    }
+
     [Fact]
     public void Quiet_vms_change_nothing()
     {

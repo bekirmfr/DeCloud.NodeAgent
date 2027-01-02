@@ -119,6 +119,9 @@ internal sealed class PingWatch(double? usual = null)
     /// <summary>All of the last few but one. In a full line every ping waits; on a phone network one or two are often slow.</summary>
     public bool Slow => Knows && _recent.Count == Few && _recent.Order().ElementAt(1) > _usual + Math.Max(50, _usual!.Value / 2);
 
+    /// <summary>They got much faster lately: what waits gets less, and there is nothing more to do.</summary>
+    public bool Recovers => _recent.Count == Few && _recent.Last() < _recent.First() / 2;
+
     /// <summary>Most of the last few took a little longer. Too little to call the line full by itself.</summary>
     public bool Raised => Knows && _recent.Count == Few && _recent.Order().ElementAt(Few / 2) > _usual + Math.Max(5, _usual!.Value / 20);
 
@@ -173,7 +176,7 @@ internal sealed class LineLearner(long down, long up, double? usualPing = null)
             Up.Forget();
             _lowered = 0;
         }
-        var slow = _pings.Slow;
+        var slow = _pings.Slow && !_pings.Recovers;
         var downFollowed = Down.Next(down, slow && Fills(down, downUse), _pings.Raised);
         var upFollowed = Up.Next(up, slow && Fills(up, upUse), _pings.Raised);
         if (downFollowed || upFollowed) _lowered++;
