@@ -336,17 +336,12 @@ VERBOSE=1 decloud test-api
 ### Utility Commands
 
 #### `decloud version`
-Show the version of the node agent on this node, such as `v2.2.95-rc1`. `decloud version --node-agent` and `decloud --version` do the same.
+Show the version of the node agent on this node and of this command line tool. `decloud --version` does the same.
 
 ```bash
-decloud version
-```
-
-#### `decloud version --cli`
-Show the version of this command line tool.
-
-```bash
-decloud version --cli
+decloud version               # both
+decloud version --node-agent  # only the node agent, such as v2.2.95-rc1
+decloud version --cli         # only the command line tool
 ```
 
 #### `decloud --help`
