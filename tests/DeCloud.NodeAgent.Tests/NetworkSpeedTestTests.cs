@@ -87,15 +87,25 @@ public sealed class NetworkSpeedTestTests
     }
 
     [Fact]
-    public async Task An_older_orchestrator_is_named_as_the_reason()
+    public async Task An_older_orchestrator_is_named_as_the_reason_and_does_not_wait_for_the_test()
     {
-        await using var orchestrator = await ServeAsync(app => app.MapPost("/api/nodes/me/network-test",
-            () => new { testId = "t", direction = "download", connections = 4, bytesPerConnection = 65_536 }));
+        List<string>? ended = null;
+        await using var orchestrator = await ServeAsync(app =>
+        {
+            app.MapPost("/api/nodes/me/network-test",
+                () => new { testId = "t", direction = "download", connections = 4, bytesPerConnection = 65_536 });
+            app.MapPost("/api/nodes/me/network-test/t/next", (OldDone done) =>
+            {
+                ended = done.Codes;
+                return Results.BadRequest();
+            });
+        });
 
         var (speed, problem) = await RunAsync(orchestrator);
 
         Assert.Null(speed);
         Assert.Contains("too old", problem);
+        Assert.Empty(ended!);
     }
 
     [Theory]
@@ -113,6 +123,7 @@ public sealed class NetworkSpeedTestTests
         Assert.Contains(reason, problem);
     }
 
+    private sealed record OldDone(List<string> Codes);
     private sealed record Done(List<Part> Parts);
     private sealed record Part(long Bytes, string End);
 

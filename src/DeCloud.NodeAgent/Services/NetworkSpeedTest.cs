@@ -33,7 +33,10 @@ public sealed class NetworkSpeedTest(HttpClient http, ILogger<NetworkSpeedTest> 
             while (step.Result == null)
             {
                 if (step is not { Connections: > 0, Seconds: > 0, Bytes: > 0 })
+                {
+                    await GiveUpAsync(orchestrator, login, step.TestId, timer.Token);
                     return (null, "the orchestrator is too old for this node");
+                }
                 var line = new Line(step.Connections, step.Seconds, step.Bytes);
                 using var hangUp = CancellationTokenSource.CreateLinkedTokenSource(timer.Token);
                 var moving = Enumerable.Range(0, step.Connections).Select(i =>
@@ -66,6 +69,20 @@ public sealed class NetworkSpeedTest(HttpClient http, ILogger<NetworkSpeedTest> 
                 _ => ex.Message,
             });
         }
+    }
+
+    /// <summary>
+    /// Ends a test that an older orchestrator has begun. Without this it would wait for it, and let
+    /// no other node test meanwhile, for 3 minutes. It answers a round without data with an error.
+    /// </summary>
+    private async Task GiveUpAsync(Uri orchestrator, AuthenticationHeaderValue? login, string testId, CancellationToken ct)
+    {
+        try
+        {
+            using var _ = await SendAsync(HttpMethod.Post, new Uri(orchestrator, $"{Path}/{testId}/next"), login,
+                JsonContent.Create(new { codes = Array.Empty<string>() }), ct);
+        }
+        catch (HttpRequestException) { }
     }
 
     private async Task<Step> AskAsync(Uri orchestrator, AuthenticationHeaderValue? login, string path, HttpContent? body, CancellationToken ct)
