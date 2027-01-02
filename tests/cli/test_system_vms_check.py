@@ -39,7 +39,8 @@ class Summary(unittest.TestCase):
                           ("DHT is still starting", {**facts(ready=False), "inside": (timedelta(seconds=40), 80, 118, 0)}),
                           ("DHT is short of memory", facts(free=12)), ("DHT had to stop 1 program for", facts(killed=1)),
                           ("DHT is almost full", facts(usedBytes=95, capacityBytes=100)),
-                          ("DHT doesn't answer", {**facts(), "health": None})]:
+                          ("DHT doesn't answer", {**facts(), "health": None}),
+                          ("DHT doesn't answer", {**facts(), "health": {"error": "no connection"}})]:
             text, fine = shown([("DHT", vm)])
             self.assertFalse(fine, words)
             self.assertIn("! " + words, text)
@@ -81,6 +82,12 @@ class Events(unittest.TestCase):
     def test_starts_without_a_cause_are_events(self):
         boot, program = NOON + DAY, NOON + 2 * DAY
         self.assertEqual([boot, program], [e[0] for e in check.restarts([boot], [boot, program], NOON, [])])
+
+    def test_a_cause_explains_one_start(self):
+        boots = [NOON + timedelta(seconds=20), NOON + timedelta(minutes=5)]
+        crashing = [boots[1] + timedelta(seconds=s) for s in (5, 40)]
+        self.assertEqual([boots[1], crashing[1]],
+                         [e[0] for e in check.restarts(boots, [boots[0], *crashing], NOON, [])])
 
     def test_a_replacement_by_the_node_is_a_warning_with_its_reason(self):
         self.assertEqual((True, "replaced, because it was switched off"),
