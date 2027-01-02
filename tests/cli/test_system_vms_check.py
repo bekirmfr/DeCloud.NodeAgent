@@ -36,6 +36,7 @@ class Summary(unittest.TestCase):
 
     def test_what_is_wrong_is_said(self):
         for words, vm in [("DHT fails its checks", facts(ready=False)), ("DHT is off", facts(on=False)),
+                          ("DHT is still starting", {**facts(ready=False), "inside": (timedelta(seconds=40), 80, 118, 0)}),
                           ("DHT is short of memory", facts(free=12)), ("DHT had to stop 1 program for", facts(killed=1)),
                           ("DHT is almost full", facts(usedBytes=95, capacityBytes=100)),
                           ("DHT doesn't answer", {**facts(), "health": None})]:

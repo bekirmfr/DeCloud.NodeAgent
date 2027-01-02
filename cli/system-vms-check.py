@@ -166,12 +166,12 @@ def row(label, facts, events):
     elif facts["ready"] is None:
         now = "unknown"
     elif not facts["ready"]:
-        now = "fails checks"
+        now = "starting" if memory and memory[0] < STARTING else "fails checks"
     else:
         now = "works" if health and memory else "no answer"
     if now != "works":
         problems.append({"off": "is off", "unknown": "can't be judged, because the node program doesn't answer",
-                         "fails checks": "fails its checks", "no answer": "doesn't answer"}[now])
+                         "starting": "is still starting, look again in a few minutes", "fails checks": "fails its checks", "no answer": "doesn't answer"}[now])
     steady = marked(False, f"{len(warnings)} event{'s' if len(warnings) > 1 else ''}") if warnings else \
         marked(True, span(memory[0])) if memory else "-"
     free = "-"
