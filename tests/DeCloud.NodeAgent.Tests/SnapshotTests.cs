@@ -171,7 +171,8 @@ public sealed class SnapshotTests : IAsyncLifetime
         var made = await _vms.CreateVmAsync(new VmSpec { Id = newId, Name = "new", DiskBytes = 8 << 20, Snapshot = source });
 
         Assert.True(seen.Count > 0, made.ErrorMessage);
-        Assert.Equal([null, new(0, 3), new(2, 3)], seen); // the first one is there twice
+        Assert.Equal([null, new(0, 3)], seen[..2]);
+        Assert.InRange(seen[2]!.Done, 1, 2); // either block can come first, and one is there twice
         Assert.Null(Report());
     }
 
