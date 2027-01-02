@@ -30,6 +30,7 @@ public class SystemVmVersionTests : IDisposable
     private readonly SystemVmService _systemVms;
     private readonly OutstandingCommands _outstanding = new(NullLogger<OutstandingCommands>.Instance);
     private readonly SystemVmUpdater _updater;
+    private readonly StartupRepair _startupRepair = new();
     private readonly SystemVmReconciler _reconciler;
 
     // The node's VMs, and what happened to them and to the store's disk, in order.
@@ -105,7 +106,8 @@ public class SystemVmVersionTests : IDisposable
         _reconciler = new SystemVmReconciler(
             _state, _systemVms,
             new IntentComputation(reality, NullLogger<IntentComputation>.Instance), reality,
-            _outstanding, pipeline.Object, vms.Object, _records, _updater, NullLogger<SystemVmReconciler>.Instance);
+            _outstanding, pipeline.Object, vms.Object, _records, _updater, _startupRepair,
+            NullLogger<SystemVmReconciler>.Instance);
     }
 
     public void Dispose()
@@ -261,6 +263,27 @@ public class SystemVmVersionTests : IDisposable
             .Callback((string id, CancellationToken _) => vms.RemoveAll(v => v.VmId == id))
             .ReturnsAsync(new VmOperationResult { Success = true });
         return manager.Object;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task After_a_start_a_stopped_vm_is_replaced_only_if_the_repair_could_not_start_it(bool repaired)
+    {
+        await RunVersion1("dht");
+        var vm = _vms.Single();
+        vm.Status = VmStatus.Stopped;
+
+        await _reconciler.StartAsync(default);
+        await Task.Delay(300);
+        Assert.Empty(_events);
+
+        if (repaired) vm.Status = VmStatus.Running;
+        _startupRepair.Finish();
+        await Task.Delay(300);
+        await _reconciler.StopAsync(default);
+
+        Assert.Equal(repaired ? [] : ["delete v1"], _events);
     }
 
     private async Task RunVersion1(string role)

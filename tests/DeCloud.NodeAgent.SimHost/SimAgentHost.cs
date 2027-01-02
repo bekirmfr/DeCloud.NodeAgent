@@ -5,6 +5,7 @@ using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Infrastructure.Services;
 using DeCloud.NodeAgent.Infrastructure.Services.Exports;
 using DeCloud.NodeAgent.Infrastructure.Services.Lines;
+using DeCloud.NodeAgent.Infrastructure.Services.SystemVm;
 using DeCloud.NodeAgent.Infrastructure.Services.Upgrades;
 using DeCloud.NodeAgent.SimHost.Fakes;
 
@@ -92,6 +93,11 @@ public static class SimAgentHost
         {
             services.Remove(d);
         }
+
+        // No watchdog here, so nothing to repair first.
+        var repaired = new StartupRepair();
+        repaired.Finish();
+        services.AddSingleton(repaired);
 
         services.AddOptions<SimOptions>().BindConfiguration("Sim");
         services.AddTransient<SimulatedLine>();

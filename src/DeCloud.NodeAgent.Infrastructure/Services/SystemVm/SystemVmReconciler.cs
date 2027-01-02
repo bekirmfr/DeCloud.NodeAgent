@@ -79,7 +79,6 @@ public sealed class SystemVmReconciler : BackgroundService
 
     private static readonly TimeSpan ReconcileInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(10);
-    private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(10);
 
     private static readonly IReadOnlyList<string> CanonicalRoles =
         [ObligationRole.Relay, ObligationRole.Dht, ObligationRole.BlockStore];
@@ -103,6 +102,7 @@ public sealed class SystemVmReconciler : BackgroundService
     private readonly IVmManager _vmManager;
     private readonly VmRepository _repository;
     private readonly SystemVmUpdater _updater;
+    private readonly StartupRepair _startupRepair;
     private readonly ILogger<SystemVmReconciler> _logger;
 
     // Last logged Wait-decision signature per role. Suppresses the identical
@@ -125,6 +125,7 @@ public sealed class SystemVmReconciler : BackgroundService
         IVmManager vmManager,
         VmRepository repository,
         SystemVmUpdater updater,
+        StartupRepair startupRepair,
         ILogger<SystemVmReconciler> logger)
     {
         _obligationState = obligationState;
@@ -136,6 +137,7 @@ public sealed class SystemVmReconciler : BackgroundService
         _vmManager = vmManager;
         _repository = repository;
         _updater = updater;
+        _startupRepair = startupRepair;
         _logger = logger;
     }
 
@@ -146,7 +148,7 @@ public sealed class SystemVmReconciler : BackgroundService
         _logger.LogInformation(
             "SystemVmReconciler started — Delete and Create are LIVE.");
 
-        await Task.Delay(StartupDelay, ct);
+        await _startupRepair.Done.WaitAsync(ct);
 
         while (!ct.IsCancellationRequested)
         {

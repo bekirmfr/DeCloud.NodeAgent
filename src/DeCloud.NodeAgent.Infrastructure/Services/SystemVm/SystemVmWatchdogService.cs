@@ -28,17 +28,20 @@ public class SystemVmWatchdogService : BackgroundService
     private readonly IVmManager _vmManager;
     private readonly ICommandExecutor _executor;
     private readonly IOutstandingCommands _outstanding;
+    private readonly StartupRepair _startupRepair;
     private readonly ILogger<SystemVmWatchdogService> _logger;
 
     public SystemVmWatchdogService(
         IVmManager vmManager,
         ICommandExecutor executor,
         IOutstandingCommands outstanding,
+        StartupRepair startupRepair,
         ILogger<SystemVmWatchdogService> logger)
     {
         _vmManager = vmManager;
         _executor = executor;
         _outstanding = outstanding;
+        _startupRepair = startupRepair;
         _logger = logger;
     }
 
@@ -512,7 +515,14 @@ public class SystemVmWatchdogService : BackgroundService
 
         if (ct.IsCancellationRequested) return;
 
-        await RunStartupSequenceAsync(ct);
+        try
+        {
+            await RunStartupSequenceAsync(ct);
+        }
+        finally
+        {
+            _startupRepair.Finish(); // also when it failed: what is still off then gets replaced
+        }
 
         // Periodic bridge health check — runs every 5 minutes for the lifetime of the
         // service. Catches tap interfaces that detach from virbr0 mid-run without

@@ -17,7 +17,7 @@ public class SystemVmRecoveryTests
     private static readonly Intent Wanted = new() { WantDeployed = true, DepsMet = true };
 
     private readonly SystemVmReconciler _reconciler = new(
-        null!, null!, null!, null!, null!, null!, null!, null!, null!,
+        null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
         NullLogger<SystemVmReconciler>.Instance);
 
     private static RealitySnapshot Vm(Reality state, VmStatus status = VmStatus.Running, string id = "a") =>
