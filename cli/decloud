@@ -1663,19 +1663,26 @@ cmd_install() {
     fi
 }
 
-# What 'decloud update' would install now: the releases published since the
-# installed one, with their GitHub release notes. Changes nothing, needs no root.
-update_check() {
-    local api="https://api.github.com/repos/bekirmfr/DeCloud.NodeAgent/releases"
-
+# The release of the node agent on this node, such as v2.2.95-rc1.
+installed_release() {
     # The active release is the target of the publish symlink (see install.sh).
     local installed
     installed=$(basename "$(readlink "$PUBLISH_DIR" 2>/dev/null)")
     installed="${installed#publish.}"
     if [[ -z "$installed" ]]; then
-        log_error "No installed release found at $PUBLISH_DIR"
-        exit $EXIT_ERROR
+        log_error "No installed release found at $PUBLISH_DIR" >&2
+        return 1
     fi
+    echo "$installed"
+}
+
+# What 'decloud update' would install now: the releases published since the
+# installed one, with their GitHub release notes. Changes nothing, needs no root.
+update_check() {
+    local api="https://api.github.com/repos/bekirmfr/DeCloud.NodeAgent/releases"
+
+    local installed
+    installed=$(installed_release) || exit $EXIT_ERROR
 
     # 'latest' is the release that 'decloud update' installs.
     local latest releases
@@ -3534,6 +3541,13 @@ cmd_wg() {
 # ============================================================================
 
 cmd_version() {
+    local installed
+    installed=$(installed_release) || exit $EXIT_ERROR
+    echo "DeCloud Node Agent $installed"
+}
+
+# This program itself. It comes with the node agent and has a number of its own.
+cmd_cli_version() {
     echo "DeCloud Node Agent CLI v$VERSION"
 }
 
@@ -3658,7 +3672,8 @@ ${BOLD}DASHBOARD:${NC}
       --refresh <sec>         Auto-refresh interval in seconds
 
 ${BOLD}OTHER:${NC}
-    version                 Show CLI version
+    version                 Show the version of the node agent on this node
+    cli-version             Show the version of this command line tool
     -h, --help              Show this help
 
 ${BOLD}ENVIRONMENT VARIABLES:${NC}
@@ -3870,6 +3885,7 @@ main() {
         dashboard)    cmd_dashboard  "$@" ;;
         api)          cmd_api        "$@" ;;
         version)      cmd_version ;;
+        cli-version)  cmd_cli_version ;;
         *)
             log_error "Unknown command: $command"
             echo "Run '$SCRIPT_NAME --help' for usage"
