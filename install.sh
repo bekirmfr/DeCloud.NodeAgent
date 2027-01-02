@@ -2142,6 +2142,7 @@ install_decloud_cli() {
     # well-known path so the next invocation always has copies that match the
     # version it was last installed from.
     install -d /usr/local/share/decloud
+    install -m 755 "${STAGE_DIR}/cli/system-vms-check.py" /usr/local/share/decloud/
 
     local install_sh_source="${STAGE_DIR}/install.sh"
     local install_sh_dest="/usr/local/share/decloud/install.sh"

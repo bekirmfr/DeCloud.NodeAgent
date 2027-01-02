@@ -48,6 +48,7 @@ readonly SERVICE_NAME="decloud-node-agent"
 # The node program serves this machine's tools through a socket that only root can
 # open. Port 5100 is for the VMs and the web dashboard and trusts no address.
 readonly AGENT_SOCKET="/run/decloud/agent.sock"
+readonly SYSTEM_VMS_CHECK="/usr/local/share/decloud/system-vms-check.py"
 NODE_AGENT_URL="${NODE_AGENT_URL:-http://localhost}"
 agent_curl() {
     if [[ $EUID -ne 0 && ! -w "$AGENT_SOCKET" ]]; then
@@ -2754,6 +2755,11 @@ cmd_vm_reboot() {
 }
 
 # Update this node's system VMs (relay, DHT, block store) to the newest version.
+cmd_system_vms_check() {
+    check_root
+    python3 "$SYSTEM_VMS_CHECK" "$@"
+}
+
 cmd_system_vms_update() {
     check_root
     if ! check_service_running; then
@@ -2822,115 +2828,6 @@ cmd_vm_migrate() {
     echo "  This requires the Phase 2.5b migration scheduler."
     echo ""
     exit $EXIT_ERROR
-}
-
-cmd_vm_diagnose_system() {
-    echo ""
-    echo -e "${BOLD}═══════════════════════════════════════════════════════════${NC}"
-    echo -e "${BOLD}  System VM Diagnostics${NC}"
-    echo -e "${BOLD}═══════════════════════════════════════════════════════════${NC}"
-    echo ""
-
-    local api_key; api_key=$(get_api_key)
-
-    # ── Obligations ──────────────────────────────────────────────────────────
-    echo -e "${BOLD}Obligations:${NC}"
-    local obligations
-    obligations=$(agent_curl -sf --max-time 5 \
-        -H "X-API-Key: $api_key" \
-        "${NODE_AGENT_URL}/api/obligations" 2>/dev/null || echo "")
-
-    if [[ -z "$obligations" ]]; then
-        log_error "  Could not reach NodeAgent obligation endpoint"
-    else
-        echo "$obligations" | jq -r '
-            .obligations[] |
-            "  \(.roleName)\t Status: \(.statusName)\t VM: \(.vmId[0:8])..."
-        ' 2>/dev/null || echo "$obligations"
-    fi
-
-    echo ""
-
-    # ── VM states ─────────────────────────────────────────────────────────────
-    echo -e "${BOLD}System VM States:${NC}"
-    local vms
-    vms=$(agent_curl -sf --max-time 5 \
-        -H "X-API-Key: $api_key" \
-        "${NODE_AGENT_URL}/api/vms" 2>/dev/null || echo "")
-
-    if [[ -n "$vms" ]]; then
-        echo "$vms" | jq -r '
-            .[] | select(.spec.vmRole == 6 or .spec.vmRole == 7 or .spec.vmRole == 8) |
-            "  \(.name)\t status=\(.status)\t heartbeat=\(.lastHeartbeat)"
-        ' 2>/dev/null || true
-    fi
-
-    echo ""
-
-    # ── WireGuard mesh ────────────────────────────────────────────────────────
-    echo -e "${BOLD}WireGuard Relay Tunnel (host):${NC}"
-    if wg show wg-relay &>/dev/null 2>&1; then
-        local handshake_ago
-        handshake_ago=$(wg show wg-relay latest-handshakes 2>/dev/null | awk '{print $2}')
-        local now; now=$(date +%s)
-        if [[ -n "$handshake_ago" && "$handshake_ago" != "0" ]]; then
-            local age=$(( now - handshake_ago ))
-            if (( age < 150 )); then
-                log_success "  wg-relay: handshake ${age}s ago ✓"
-            else
-                log_warn "  wg-relay: handshake ${age}s ago (stale — expected <150s)"
-            fi
-        else
-            log_error "  wg-relay: no handshake yet"
-        fi
-    else
-        log_error "  wg-relay interface not found"
-    fi
-
-    echo ""
-
-    # ── libvirt network ───────────────────────────────────────────────────────
-    echo -e "${BOLD}libvirt Network:${NC}"
-    if virsh net-info default &>/dev/null 2>&1; then
-        local net_active
-        net_active=$(virsh net-info default 2>/dev/null | grep "Active:" | awk '{print $2}')
-        if [[ "$net_active" == "yes" ]]; then
-            log_success "  libvirt default network: active ✓"
-        else
-            log_error "  libvirt default network: INACTIVE"
-        fi
-    else
-        log_error "  Could not query libvirt default network"
-    fi
-
-    echo ""
-
-    # ── System VM health endpoints ────────────────────────────────────────────
-    echo -e "${BOLD}VM Service Health (via NodeAgent proxy):${NC}"
-    if [[ -n "$vms" ]]; then
-        echo "$vms" | jq -r '
-            .[] | select(.spec.vmRole == 6 or .spec.vmRole == 7 or .spec.vmRole == 8) |
-            "\(.vmId) \(.name) \(.spec.ipAddress // "")"
-        ' 2>/dev/null | while read -r vmid name ip; do
-            if [[ -z "$ip" ]]; then
-                echo -e "  $name: ${YELLOW}no IP assigned${NC}"
-                continue
-            fi
-            local code
-            code=$(agent_curl -s -o /dev/null -w "%{http_code}" --max-time 3 \
-                -H "X-API-Key: $api_key" \
-                "${NODE_AGENT_URL}/api/proxy/${vmid}/80/health" 2>/dev/null || echo "ERR")
-            if [[ "$code" == "200" ]]; then
-                log_success "  $name ($ip): HTTP 200 ✓"
-            else
-                log_error "  $name ($ip): HTTP $code"
-            fi
-        done
-    fi
-
-    echo ""
-    echo -e "${BOLD}Tip:${NC} to hard reboot a zombie VM: ${BOLD}sudo decloud vm reboot <vm-id>${NC}"
-    echo ""
 }
 
 # ============================================================================
@@ -3592,6 +3489,9 @@ ${BOLD}NODE LIFECYCLE:${NC}
     register                Register node with wallet signature (first time or re-register)
     login                   Resume scheduling (lightweight, no wallet needed)
     logout                  Pause scheduling (credentials preserved, VMs keep running)
+    system-vms check        Did the relay, DHT and block store VMs do their job lately?
+      --days <n>              How far to look back (default 4)
+      --details               Also what each VM wrote, for finding a cause
     system-vms update       Update relay, DHT and block store VMs (only while logged out)
     settings                Show current node settings (settings.json)
     configure [options]     Update node settings (locality/resources require logout first)
@@ -3636,7 +3536,6 @@ ${BOLD}VM MANAGEMENT:${NC}
     vm list                 List all VMs on this node
     vm info <vm-id>         Display detailed VM information
     vm reboot <id>          Hard reboot VM (virsh destroy+start, no guest needed)
-    vm diagnose-system      Check system VM health: WG mesh, relay, services
     vm cleanup <vm-id>      Clean up a specific VM
     vm cleanup --all        Clean up all VMs (requires confirmation)
       --dry-run               Preview without executing
@@ -3860,7 +3759,6 @@ main() {
                 reboot|hard-reboot)    cmd_vm_reboot            "$@" ;;
                 migrate)               cmd_vm_migrate           "$@" ;;
                 drain)                 cmd_vm_drain             "$@" ;;
-                diagnose-system|sysdiag) cmd_vm_diagnose_system "$@" ;;
                 *)
                     log_error "Unknown VM subcommand: $vm_cmd"
                     echo ""
@@ -3874,18 +3772,19 @@ main() {
                     echo "    --to <target-node-id>     primary migration target"
                     echo "  drain                   Drain the node of all VMs"
                     echo "     -to <target-node-id>     primary drain target"
-                    echo "  diagnose-system         Check system VM health (WG mesh, libvirt,"
-                    echo "                          DHT/BlockStore services, relay connectivity)"
                     exit $EXIT_USAGE
                     ;;
             esac
             ;;
         system-vms)
-            if [[ "${1:-}" != "update" || $# -ne 1 ]]; then
-                log_error "Usage: $SCRIPT_NAME system-vms update"
-                exit $EXIT_USAGE
-            fi
-            cmd_system_vms_update
+            case "${1:-}" in
+                check)  shift; cmd_system_vms_check "$@" ;;
+                update) cmd_system_vms_update ;;
+                *)
+                    log_error "Usage: $SCRIPT_NAME system-vms <check [--days <n>] [--details]|update>"
+                    exit $EXIT_USAGE
+                    ;;
+            esac
             ;;
         start)        cmd_start      "$@" ;;
         stop)         cmd_stop       "$@" ;;
