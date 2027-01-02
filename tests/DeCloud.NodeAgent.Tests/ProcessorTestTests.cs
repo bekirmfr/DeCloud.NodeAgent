@@ -31,7 +31,7 @@ public sealed class ProcessorTestTests
             app.MapPost("/api/nodes/me/processor-test", (ProcessorTestRequest r) =>
             {
                 claimed = r.Cores;
-                return new ProcessorTestStep("t", starts, Pieces: 3, StepsPerPiece: 1000);
+                return new ProcessorTestStep("t", starts, Pieces: 3, StepsPerPiece: 1000, FirstStep: 123_456_789_012);
             });
             if (knowsFingerprint) app.MapPost("/api/nodes/me/processor-test/t/done", (ProcessorTestDone d) =>
             {
@@ -50,7 +50,7 @@ public sealed class ProcessorTestTests
         Assert.Null(problem);
         Assert.Equal(1.5, speed!.CoresDelivered);
         Assert.Equal(2, claimed);
-        Assert.Equal(starts.Select(s => ProcessorWork.Run(s, 3, 1000)), answered);
+        Assert.Equal(starts.Select(s => ProcessorWork.Run(s, 3, 1000, firstStep: 123_456_789_012)), answered);
         Assert.Equal(knowsFingerprint ? ProcessorWork.Fingerprint(answered) : null, fingerprint);
     }
 

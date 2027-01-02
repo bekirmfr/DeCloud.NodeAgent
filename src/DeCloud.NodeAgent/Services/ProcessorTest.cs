@@ -65,7 +65,7 @@ public sealed class ProcessorTest(HttpClient http, ILogger<ProcessorTest> logger
         await Task.WhenAll(Enumerable.Range(0, Math.Min(Environment.ProcessorCount, states.Length)).Select(_ => Task.Factory.StartNew(() =>
         {
             for (int i; (i = Interlocked.Increment(ref next)) < states.Length;)
-                states[i] = ProcessorWork.Run(step.Starts[i], step.Pieces, step.StepsPerPiece, ct);
+                states[i] = ProcessorWork.Run(step.Starts[i], step.Pieces, step.StepsPerPiece, ct, step.FirstStep);
         }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
         return states;
     }
