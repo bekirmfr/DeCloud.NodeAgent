@@ -93,6 +93,16 @@ public class LearnedLimitTests(ITestOutputHelper output)
         Assert.InRange(up, 1, 150);
     }
 
+    /// <summary>While the limit is above the line, the provider's queue decides who gets what, not the plans.</summary>
+    [Fact]
+    public void It_rarely_tries_for_more_than_the_line_has()
+    {
+        var line = new Line(57.5, 54) { PingMs = 1, QueueMs = 100 };
+        var above = Enumerable.Range(0, 60).Count(_ => { line.Second(); return line.Limit.Limit > 57.5e6; });
+        Say("seconds of 60 above the line", above);
+        Assert.InRange(above, 0, 8); // 11 with long steps and short rests
+    }
+
     [Fact]
     public void Quiet_vms_change_nothing()
     {

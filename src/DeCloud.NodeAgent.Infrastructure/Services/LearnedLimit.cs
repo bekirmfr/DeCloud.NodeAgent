@@ -15,14 +15,16 @@ internal sealed class LearnedLimit(long limit)
     public const long Unknown = 10_000_000_000;
 
     private const double Largest = 0.2, Smallest = 0.05;
+    /// <summary>Near where the line was full before. What is too much is not shared, and all VMs wait for it.</summary>
+    private const double Careful = 0.075;
     /// <summary>A step has this many seconds to show that more gets through: a far connection takes a while to get faster.</summary>
     private const int Trial = 4;
     /// <summary>After going down, until the pings show what it did.</summary>
     private const int Settle = 6;
     /// <summary>Before it looks for more again; the double the next time.</summary>
-    private const int Rest = 6, LongestRest = 60;
+    private const int Rest = 12, LongestRest = 60;
 
-    private double _limit = limit, _step = Largest;
+    private double _limit = limit, _step = Smallest;
     private double _before, _last;
     /// <summary>Where the line was full the last time, and how often in a row.</summary>
     private double _full;
@@ -40,7 +42,7 @@ internal sealed class LearnedLimit(long limit)
     }
 
     /// <summary>What it learned about when the line is full doesn't count any more.</summary>
-    public void Forget() => (_full, _times, _step, _trying, _resting, _settling) = (0, 0, Largest, 0, 0, 0);
+    public void Forget() => (_full, _times, _step, _trying, _resting, _settling) = (0, 0, Smallest, 0, 0, 0);
 
     /// <param name="through">Bits that went through in the last second.</param>
     /// <param name="full">Pings are slow, and it is this direction that the VMs are filling.</param>
@@ -65,9 +67,11 @@ internal sealed class LearnedLimit(long limit)
         if (_trying > 0)
         {
             if (now >= (_before + _limit) / 2)
-                {
-                (_trying, _step) = (0, Math.Min(_step * 1.5, Largest));
-                if (_limit > _full * 1.1) _times = 0; // the line got faster
+            {
+                _trying = 0;
+                var faster = _limit > _full * 1.1; // than when it was full
+                _step = Math.Min(_step * 1.5, faster ? Largest : Careful);
+                if (faster) _times = 0;
             }
             else if (--_trying == 0)
             {
