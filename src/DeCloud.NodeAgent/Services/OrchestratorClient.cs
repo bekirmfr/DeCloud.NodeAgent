@@ -71,6 +71,7 @@ public partial class OrchestratorClient : IOrchestratorClient
     public IReadOnlySet<string>? MovingVmIds { get; private set; }
     public IReadOnlyDictionary<string, VmLines>? VmLines { get; private set; }
     public NodeNetwork? Network { get; private set; }
+    public string Host => _httpClient.BaseAddress!.Host;
     public IReadOnlyDictionary<string, string>? VmUpgrades { get; private set; }
 
     public OrchestratorClient(

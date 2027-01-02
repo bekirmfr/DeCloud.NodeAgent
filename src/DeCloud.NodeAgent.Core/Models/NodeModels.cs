@@ -27,6 +27,8 @@ public record EvaluateNodeResponse(
     public ProcessorSpeed? ProcessorSpeed { get; init; }
     /// <summary>Measured by the node itself; null if that failed.</summary>
     public DiskSpeed? DiskSpeed { get; init; }
+    /// <summary>What all VMs together may get and send now, learned by the node itself.</summary>
+    public LearnedSpeed? LearnedSpeed { get; init; }
 }
 
 /// <summary>The node was not evaluated and keeps its earlier score. The message is for its owner.</summary>
@@ -34,6 +36,9 @@ public class EvaluationFailedException(string message) : Exception(message);
 
 /// <summary>Speed of the line between this node and the orchestrator, measured there.</summary>
 public record NetworkSpeed(long DownloadBitsPerSecond, long UploadBitsPerSecond, DateTime MeasuredAt);
+
+/// <summary>How fast the line is for the VMs. Null where nobody knows yet.</summary>
+public sealed record LearnedSpeed(long? DownloadBitsPerSecond, long? UploadBitsPerSecond);
 
 /// <summary>
 /// Periodic heartbeat sent to orchestrator.

@@ -2486,12 +2486,18 @@ cmd_evaluate() {
         fi
 
         echo ""
-        echo -e "${BOLD}Network speed, measured by the orchestrator:${NC}"
+        echo -e "${BOLD}Network speed to the orchestrator's server, measured there:${NC}"
         if echo "$result" | jq -e '.networkSpeed' >/dev/null; then
             echo "$result" | jq -r '.networkSpeed | def mbps: . / 100000 | round / 10;
                 "  Download:         \(.downloadBitsPerSecond | mbps) Mbps", "  Upload:           \(.uploadBitsPerSecond | mbps) Mbps"'
         else
             log_warn "Not measured: $(echo "$result" | jq -r '.networkTestProblem // "unknown reason"'). An earlier result stays."
+        fi
+        # Learned by the node itself: this is what the VMs share, whatever the way to the orchestrator is like.
+        if echo "$result" | jq -e '.learnedSpeed' >/dev/null; then
+            echo "$result" | jq -r '.learnedSpeed | def mbps: if . then "\(. / 100000 | round / 10) Mbps" else "not known yet" end;
+                "  For the VMs now:  \(.downloadBitsPerSecond | mbps) down, \(.uploadBitsPerSecond | mbps) up"'
+            log_info "The node learns this from real traffic and adjusts it while the VMs use the line."
         fi
 
         echo ""

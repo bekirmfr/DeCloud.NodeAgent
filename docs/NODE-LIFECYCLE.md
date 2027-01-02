@@ -338,6 +338,13 @@ at most half the disk, never less than 20 MB/s and 500 operations per second.
 System VMs, copies, snapshots and exports have no limit. If the disk was
 already busy before the test, `evaluate` warns that the limits may be too low.
 
+How much internet all VMs together may use is learned by the node (`LineSpeed`,
+`LearnedLimit`). It starts with the orchestrator's network test and a short download
+of a public VM image during `evaluate`. Then, once a second while VMs run: if they
+reach the limit and more gets through after a step up, it goes up; if pings to the
+orchestrator get clearly slower while they use the line, it goes down. Without
+answers to pings it stays as it is. The last value and the usual ping are kept in `line-speed.json`.
+
 The evaluation response includes:
 - Performance evaluation (benchmark score, points per core, performance multiplier, eligible tiers)
 - Obligations (system VM roles assigned based on node capabilities)

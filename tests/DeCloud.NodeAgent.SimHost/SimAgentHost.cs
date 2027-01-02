@@ -102,9 +102,17 @@ public static class SimAgentHost
         services.AddOptions<SimOptions>().BindConfiguration("Sim");
         services.AddTransient<SimulatedLine>();
         services.AddHttpClient<NetworkSpeedTest>().AddHttpMessageHandler<SimulatedLine>();
+        // Nothing here has a real line to measure, and the public server is not for tests.
+        services.AddHttpClient<DownloadProbe>().ConfigurePrimaryHttpMessageHandler(() => new NoServer());
         services.AddHostedService(sp => (SimulatedVmManager)sp.GetRequiredService<IVmManager>());
         Replace<ISnapshotMaker, SimulatedReplication>(services);
         services.AddHostedService(sp => (SimulatedReplication)sp.GetRequiredService<ISnapshotMaker>());
+    }
+
+    private sealed class NoServer : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
     }
 
     private static void Replace<TService, TImpl>(IServiceCollection services)

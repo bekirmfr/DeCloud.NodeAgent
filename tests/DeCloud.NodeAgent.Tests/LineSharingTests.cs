@@ -1,6 +1,7 @@
 using DeCloud.NodeAgent.Core.Interfaces;
 using DeCloud.NodeAgent.Core.Models;
 using DeCloud.NodeAgent.Infrastructure.Services;
+using DeCloud.NodeAgent.Infrastructure.Libvirt;
 using DeCloud.Shared.Contracts;
 using DeCloud.Shared.Enums;
 using DeCloud.Shared.Models;
@@ -18,6 +19,9 @@ public class LineSharingTests
     private readonly Dictionary<string, string> _cards = [];
     private readonly List<VmInstance> _vms = [];
     private string? _tcSays;
+    private readonly LineSpeed _speed = new(
+        Microsoft.Extensions.Options.Options.Create(new LibvirtVmManagerOptions { VmStoragePath = Directory.CreateTempSubdirectory("line").FullName }),
+        NullLogger<LineSpeed>.Instance);
 
     private LineSharing Sharing()
     {
@@ -34,7 +38,7 @@ public class LineSharingTests
             });
         var vms = new Mock<IVmManager>();
         vms.Setup(v => v.GetAllVms(It.IsAny<VmRole?>(), It.IsAny<VmStatus?>())).Returns(() => _vms);
-        return new LineSharing(Mock.Of<IOrchestratorClient>(), vms.Object, executor.Object, NullLogger<LineSharing>.Instance);
+        return new LineSharing(Mock.Of<IOrchestratorClient>(), vms.Object, executor.Object, _speed, NullLogger<LineSharing>.Instance);
     }
 
     private void Vm(string id, string? card, VmCategory category = VmCategory.Tenant)
@@ -49,10 +53,9 @@ public class LineSharingTests
     [Fact]
     public void A_full_line_is_shared_by_plan_and_nobody_gets_more_than_the_plan()
     {
-        var network = new NodeNetwork(100_000_000, 20_000_000, []);
-        var rules = LineSharing.Rules(network, [new("vnet0", Up10), new("vnet1", Up50), new("vnet2", NoLimit)]);
+        var rules = LineSharing.Rules((95_000_000, 19_000_000), [new("vnet0", Up10), new("vnet1", Up50), new("vnet2", NoLimit)]);
 
-        // 95 of 100 Mbps in 26 parts.
+        // In 26 parts.
         Assert.Contains("rate 95000000bit", Class(rules, "vms-in", "1:1"));
         Assert.Contains("rate 3653846bit ceil 10000000bit", Class(rules, "vms-in", "1:2"));
         Assert.Contains("rate 18269230bit ceil 50000000bit", Class(rules, "vms-in", "1:3"));
@@ -65,7 +68,7 @@ public class LineSharingTests
     [Fact]
     public void Without_a_measured_line_only_the_plans_count()
     {
-        var rules = LineSharing.Rules(new NodeNetwork(null, null, []), [new("vnet0", Up10), new("vnet1", NoLimit)]);
+        var rules = LineSharing.Rules((LearnedLimit.Unknown, LearnedLimit.Unknown), [new("vnet0", Up10), new("vnet1", NoLimit)]);
 
         Assert.Contains("rate 10000000bit ceil 10000000bit", Class(rules, "vms-in", "1:2"));
         Assert.Contains("ceil 10000000000bit", Class(rules, "vms-in", "1:3"));
@@ -153,5 +156,41 @@ public class LineSharingTests
         await sharing.ShareAsync(network, [("vnet0", "5")], default);
         Assert.Contains("qdisc add", _calls.Last());
         Assert.True(_calls.Count > before);
+    }
+
+    [Fact]
+    public async Task A_learned_speed_changes_the_queues_and_doesnt_set_them_up_again()
+    {
+        Vm("a", "vnet0");
+        var sharing = Sharing();
+        var network = new NodeNetwork(2_000_000, 100_000_000, new() { ["a"] = Up10 });
+        await sharing.ShareAsync(network, [("vnet0", "5")], default);
+        Assert.Contains("ceil 1900000bit", Class(_calls.Single(c => c.Contains("qdisc add")), "vms-in", "1:2"));
+
+        _calls.Clear();
+        _speed.Downloaded(20_000_000);
+        await sharing.ShareAsync(network, [("vnet0", "5")], default);
+
+        var change = Assert.Single(_calls);
+        Assert.Contains("class change dev vms-in parent 1: classid 1:1 htb rate 19000000bit", change);
+        Assert.Contains("ceil 10000000bit", change.Split('\n').Single(l => l.StartsWith("class change dev vms-in ") && l.Contains("classid 1:2")));
+        Assert.DoesNotContain("qdisc", change);
+    }
+
+    [Fact]
+    public async Task If_the_queues_are_gone_they_are_set_up_again()
+    {
+        Vm("a", "vnet0");
+        var sharing = Sharing();
+        var network = new NodeNetwork(2_000_000, 2_000_000, new() { ["a"] = Up10 });
+        await sharing.ShareAsync(network, [("vnet0", "5")], default);
+        _speed.Downloaded(20_000_000);
+        _tcSays = "Error: Cannot find device";
+        await sharing.ShareAsync(network, [("vnet0", "5")], default);
+
+        _tcSays = null;
+        _calls.Clear();
+        await sharing.ShareAsync(network, [("vnet0", "5")], default);
+        Assert.Contains(_calls, c => c.Contains("qdisc add"));
     }
 }

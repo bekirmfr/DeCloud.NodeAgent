@@ -297,6 +297,8 @@ builder.Services.AddSingleton<VmRepository>(sp =>
 builder.Services.AddSingleton(sp => new Lazy<IOrchestratorClient>(sp.GetRequiredService<IOrchestratorClient>));
 builder.Services.AddSingleton<CopyKeys>();
 builder.Services.AddSingleton<VmDiskLimits>();
+builder.Services.AddSingleton<LineSpeed>();
+builder.Services.AddHttpClient<DownloadProbe>();
 builder.Services.AddSingleton<LibvirtVmManager>();
 builder.Services.AddSingleton<IVmManager>(sp => sp.GetRequiredService<LibvirtVmManager>());
 
