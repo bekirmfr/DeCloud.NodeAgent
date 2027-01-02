@@ -64,7 +64,7 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
         {
             foreach (var vm in _vms.Values)
             {
-                if (vm.Status == VmStatus.Provisioning && DateTime.UtcNow - (vm.StartedAt ?? vm.CreatedAt) >= bootTime)
+                if (vm.Status == VmStatus.Provisioning && vm.DiskBuild == null && DateTime.UtcNow - (vm.StartedAt ?? vm.CreatedAt) >= bootTime)
                 {
                     vm.Status = VmStatus.Running;
                     vm.StartedAt = DateTime.UtcNow;
@@ -128,9 +128,16 @@ public sealed class SimulatedVmManager : BackgroundService, IVmManager
             Status = VmStatus.Provisioning,
             CreatedAt = DateTime.UtcNow,
             LastHeartbeat = DateTime.UtcNow,
+            DiskBuild = spec.Snapshot != null ? new(0, _sim.VmDiskBlocks) : null,
         };
         lock (_vms) _vms[spec.Id] = vm;
         await _repository.SaveVmAsync(vm);
+        for (var second = 1; spec.Snapshot != null && second <= _sim.DiskBuildSeconds; second++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            vm.DiskBuild = new(_sim.VmDiskBlocks * second / _sim.DiskBuildSeconds, _sim.VmDiskBlocks);
+        }
+        vm.DiskBuild = null;
         _logger.LogInformation("Sim: created VM {VmId} ({Name}, role {Role})", spec.Id, spec.Name, spec.Role);
         return VmOperationResult.Ok(spec.Id, VmStatus.Provisioning);
     }

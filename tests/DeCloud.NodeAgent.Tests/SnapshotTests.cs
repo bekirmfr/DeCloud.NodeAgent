@@ -84,7 +84,7 @@ public sealed class SnapshotTests : IAsyncLifetime
         });
         _vms = new LibvirtVmManager(
             commands.Object, Mock.Of<IImageManager>(), Mock.Of<ICloudInitCleaner>(), options,
-            _repository, Mock.Of<INodeStateService>(), Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(() => _orchestrator.Object),
+            _repository, Mock.Of<INodeStateService>(s => s.IsFullyInitialized), Mock.Of<IObligationStateService>(), new Lazy<IOrchestratorClient>(() => _orchestrator.Object),
             new GpuProxyService(commands.Object, _host.Object, NullLogger<GpuProxyService>.Instance), VmDiskLimitsTests.Limits(_storage, 16),
             NullLogger<LibvirtVmManager>.Instance);
         await _vms.InitializeAsync();
@@ -150,6 +150,29 @@ public sealed class SnapshotTests : IAsyncLifetime
         Assert.True(started.Success, started.ErrorMessage);
         AssertDisk("read -P 5 0 1M", "read -P 6 1M 1M", "read -P 0 2M 1M", "read -P 5 3M 1M", "read -P 0 4M 4M");
         Assert.Equal(["disk.qcow2"], Directory.GetFiles(Path.Combine(_storage, VmId), "disk*").Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task NewVm_ReportsHowMuchOfItsDiskIsThere()
+    {
+        const string newId = "bbc16611-0000-0000-0000-000000000000";
+        _orchestrator.Setup(o => o.OpenCopyKeyAsync(newId, It.IsAny<LockedCopyKey>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, LockedCopyKey locked, CancellationToken _) =>
+                new CopyKey(CopyKeyLock.Open(locked.Orchestrator, _key, VmId), ByOwner: false));
+        var source = await TakeAsync();
+        DiskBuildReport? Report() => _vms.GetAllVms().SingleOrDefault(v => v.VmId == newId)?.DiskBuild;
+        var seen = new List<DiskBuildReport?>();
+        _store.Asked = () => // for the list, and for each of the two blocks
+        {
+            if (seen.Count == 2) SpinWait.SpinUntil(() => Report() is { Done: > 0 }, TimeSpan.FromSeconds(10));
+            seen.Add(Report());
+        };
+
+        var made = await _vms.CreateVmAsync(new VmSpec { Id = newId, Name = "new", DiskBytes = 8 << 20, Snapshot = source });
+
+        Assert.True(seen.Count > 0, made.ErrorMessage);
+        Assert.Equal([null, new(0, 3), new(2, 3)], seen); // the first one is there twice
+        Assert.Null(Report());
     }
 
     [Fact]
@@ -220,6 +243,7 @@ public sealed class SnapshotTests : IAsyncLifetime
         public readonly ConcurrentDictionary<string, byte[]> Blocks = new();
         public int Sent;
         public bool Full;
+        public Action Asked = () => { };
 
         public Store()
         {
@@ -251,9 +275,15 @@ public sealed class SnapshotTests : IAsyncLifetime
                 else Keep(body.ToArray());
                 Sent++;
             }
-            else if (!Blocks.TryGetValue(path["/blocks/".Length..], out answer!) || context.Request.QueryString["owner"] != SnapshotId)
+            else if (Ask() && !Blocks.TryGetValue(path["/blocks/".Length..], out answer!) || context.Request.QueryString["owner"] != SnapshotId)
                 (answer, context.Response.StatusCode) = ([], 404);
             context.Response.Close(answer, willBlock: true);
+        }
+
+        private bool Ask()
+        {
+            Asked();
+            return true;
         }
 
         private string Keep(byte[] block)

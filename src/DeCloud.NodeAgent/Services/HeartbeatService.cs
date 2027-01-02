@@ -226,6 +226,7 @@ public class HeartbeatService : BackgroundService
                         StoppedVersion = vm.Status == VmStatus.Stopped ? vm.StoppedVersion : null,
                         Lines = vm.Lines,
                         Upgrade = vm.Upgrade,
+                        DiskBuild = vm.DiskBuild,
                         Services = vm.Services.Count > 0 ? vm.Services.Select(s => new VmServiceSummary
                         {
                             Name = s.Name,

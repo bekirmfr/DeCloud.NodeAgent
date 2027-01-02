@@ -1091,6 +1091,7 @@ REGISTERED_AT={DateTime.UtcNow:O}";
             StoppedVersion = v.StoppedVersion,
             Lines = v.Lines,
             Upgrade = v.Upgrade,
+            DiskBuild = v.DiskBuild,
             Services = v.Services?.Select(s => new HeartbeatServiceInfo
             {
                 Name = s.Name,

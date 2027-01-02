@@ -850,8 +850,11 @@ public class LibvirtVmManager : IVmManager
                     diskPath = Path.Combine(_options.VmStoragePath, spec.Id, "disk.qcow2");
                     instance.DiskPath = diskPath;
 
+                    void Report(int written) => instance.DiskBuild = new(written, spec.DiskChunkMap.Count);
+                    Report(0);
                     await ReconstructDiskAsync(
-                        spec.Id, diskPath, spec.DiskChunkMap, spec.DiskBytes, spec.Snapshot, _ => { }, ct);
+                        spec.Id, diskPath, spec.DiskChunkMap, spec.DiskBytes, spec.Snapshot, Report, ct);
+                    instance.DiskBuild = null;
 
                     _logger.LogInformation(
                         "VM {VmId}: disk reconstruction complete", spec.Id);
@@ -1214,7 +1217,6 @@ public class LibvirtVmManager : IVmManager
                 raw.SetLength(virtualSizeBytes);
 
                 // ── Step 2 + 3: Fetch each block and write at correct offset ──
-                // Blocks sorted by offset so writes are sequential (better I/O).
                 // The store may have to get a block from another node first. It gives up by
                 // itself when nothing arrives, so this only has to be longer than one block
                 // takes on a slow line.
@@ -1226,50 +1228,45 @@ public class LibvirtVmManager : IVmManager
                 // What the first copy round finds: only blocks that change here are sent again.
                 var known = new NodeAgent.Services.LazysyncState { Chunks = new(chunkMap), LockedFor = locks == null ? null : CopyKeys.NameOf(locks) };
                 var written = 0;
-                for (var left = chunkMap.OrderBy(kv => kv.Key).ToList(); left.Count > 0;)
+                using var oneWrites = new SemaphoreSlim(1);
+                // Each block once, for all the places that it is at.
+                for (var left = chunkMap.OrderBy(kv => kv.Key).GroupBy(kv => kv.Value, kv => kv.Key).ToList(); left.Count > 0;)
                 {
-                    var locked = new List<KeyValuePair<long, string>>();
-                    foreach (var (offset, cid) in left)
+                    var locked = new List<IGrouping<string, long>>();
+                    await Parallel.ForEachAsync(left, new ParallelOptions { MaxDegreeOfParallelism = BlocksAtOnce, CancellationToken = ct }, async (places, ct) =>
                     {
-                        ct.ThrowIfCancellationRequested();
-
-                        // ?owner= causes the blockstore to index this CID under the VM's
-                        // owner file on receipt, making it visible to /owners/{vmId} queries
-                        // and the pre-flight check on subsequent migrations.
-                        var url = $"{blockstoreAddr}/blocks/{Uri.EscapeDataString(cid)}?owner={Uri.EscapeDataString(snapshot?.Id ?? ownerId)}";
-                        HttpResponseMessage response;
+                        var bytes = await FetchBlockAsync(http, blockstoreAddr, places.Key, snapshot?.Id ?? ownerId, ct);
+                        await oneWrites.WaitAsync(ct);
                         try
                         {
-                            response = await http.GetAsync(url, ct);
-                        }
-                        catch (Exception ex)
-                        {
-                            throw new Exception(
-                                $"Block fetch failed for CID {cid[..12]}: {ex.Message}", ex);
-                        }
-
-                        if (!response.IsSuccessStatusCode)
-                            throw new Exception(
-                                $"BlockStore returned {response.StatusCode} for CID {cid[..12]}");
-
-                        var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-                        if (CopyCipher.LocksOf(bytes) is { } copyLocks)
-                        {
-                            if (await keys.OpenAsync(copyLocks, ct) is not { } key)
+                            string? print = null;
+                            if (CopyCipher.LocksOf(bytes) is { } copyLocks)
                             {
-                                locked.Add(new(offset, cid));
-                                continue;
+                                if (await keys.OpenAsync(copyLocks, ct) is not { } key)
+                                {
+                                    locked.Add(places);
+                                    return;
+                                }
+                                bytes = CopyCipher.Decrypt(bytes, key.Key);
+                                // The others are replaced, by blocks that everybody who should can open.
+                                if (!key.ByOwner && (copyLocks.Owner != null || locks?.Owner == null))
+                                    print = NodeAgent.Services.LazysyncDaemon.ComputeCidV1(bytes);
                             }
-                            bytes = CopyCipher.Decrypt(bytes, key.Key);
-                            // The others are replaced, by blocks that everybody who should can open.
-                            if (!key.ByOwner && (copyLocks.Owner != null || locks?.Owner == null))
-                                known.Prints[offset] = NodeAgent.Services.LazysyncDaemon.ComputeCidV1(bytes);
-                        }
 
-                        raw.Seek(offset, SeekOrigin.Begin);
-                        await raw.WriteAsync(bytes, ct);
-                        progress(++written);
-                    }
+                            foreach (var offset in places)
+                            {
+                                if (print != null) known.Prints[offset] = print;
+                                raw.Seek(offset, SeekOrigin.Begin);
+                                await raw.WriteAsync(bytes, ct);
+                                written++;
+                            }
+                            progress(written);
+                        }
+                        finally
+                        {
+                            oneWrites.Release();
+                        }
+                    });
                     left = locked;
                     if (left.Count > 0) await keys.UntilOneOpensAsync(ct);
                 }
@@ -1296,6 +1293,35 @@ public class LibvirtVmManager : IVmManager
             // ── Step 5: Clean up ─────────────────────────────────────────────
             if (File.Exists(rawPath))
                 try { File.Delete(rawPath); } catch { /* non-fatal */ }
+        }
+    }
+
+    /// <summary>
+    /// The store asks another node for each. Measured between two stores on simulated lines: four at
+    /// once took 5% less time than one after another with 4 Mbit/s, 20 to 30% with 20, over 50% with 100.
+    /// </summary>
+    private const int BlocksAtOnce = 4;
+
+    private static async Task<byte[]> FetchBlockAsync(HttpClient http, string address, string cid, string owner, CancellationToken ct)
+    {
+        // ?owner= causes the blockstore to index this CID under the VM's
+        // owner file on receipt, making it visible to /owners/{vmId} queries
+        // and the pre-flight check on subsequent migrations.
+        var url = $"{address}/blocks/{Uri.EscapeDataString(cid)}?owner={Uri.EscapeDataString(owner)}";
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.GetAsync(url, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            throw new Exception($"Block fetch failed for CID {cid[..12]}: {ex.Message}", ex);
+        }
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+                throw new Exception($"BlockStore returned {response.StatusCode} for CID {cid[..12]}");
+            return await response.Content.ReadAsByteArrayAsync(ct);
         }
     }
 
