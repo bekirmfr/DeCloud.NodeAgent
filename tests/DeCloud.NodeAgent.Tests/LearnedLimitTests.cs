@@ -110,10 +110,36 @@ public class LearnedLimitTests(ITestOutputHelper output)
         var limit = new LearnedLimit(54_000_000);
         for (var download = 0; download < 10; download++)
         {
-            while (limit.Limit <= 54_000_000) limit.Next(53_000_000, full: false);
-            for (var s = 0; s < 30; s++) limit.Next(1_000_000, full: false);
+            while (limit.Limit <= 54_000_000) limit.Next(53_000_000, full: false, queue: false);
+            for (var s = 0; s < 30; s++) limit.Next(1_000_000, full: false, queue: false);
             Assert.Equal(54_000_000, limit.Limit);
         }
+    }
+
+    /// <summary>Also found in the lab: the only VM has all of its plan, 50 Mbps, and the line has more.</summary>
+    [Fact]
+    public void A_vm_that_has_all_of_its_plan_is_not_taken_for_a_full_line()
+    {
+        var line = new Line(60, 49.9) { Wanted = 48, PingMs = 1, Jitter = 1 };
+        line.Average(60);
+        var then = line.Average(600);
+        Say("plan of 48", then);
+        Assert.InRange(then.Through, 46, 48);
+
+        line.Wanted = 1000;
+        Assert.InRange(line.SecondsUntil(() => line.Through > 52, 120), 1, 60);
+    }
+
+    /// <summary>A shallow queue: pings take 15 ms longer, far from slow.</summary>
+    [Fact]
+    public void It_stays_below_a_line_with_a_short_queue()
+    {
+        var line = new Line(57.5, 58.5) { PingMs = 1, QueueMs = 18, Jitter = 1 };
+        line.Average(60);
+        var then = line.Average(600);
+        Say("short queue", then);
+        Assert.InRange(then.Limit, 50, 57.5);
+        Assert.InRange(then.Waiting, 0, 5);
     }
 
     [Fact]

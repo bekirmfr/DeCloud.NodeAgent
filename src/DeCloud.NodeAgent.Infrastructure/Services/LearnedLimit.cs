@@ -3,7 +3,7 @@ namespace DeCloud.NodeAgent.Infrastructure.Services;
 /// <summary>
 /// The most that all VMs together may send or get, learned from what really goes through. When they
 /// reach it, it goes up a step; if more gets through then, it stays there and the next step follows,
-/// and if not, the line is full. It goes down when data waits in a queue at the provider, which slow
+/// and if not, it goes back. It goes down when data waits in a queue at the provider, which slow
 /// pings show (<see cref="PingWatch"/>). Called once a second for each direction.
 /// </summary>
 internal sealed class LearnedLimit(long limit)
@@ -46,8 +46,9 @@ internal sealed class LearnedLimit(long limit)
 
     /// <param name="through">Bits that went through in the last second.</param>
     /// <param name="full">Pings are slow, and it is this direction that the VMs are filling.</param>
+    /// <param name="queue">Pings take a little longer: something waits at the provider.</param>
     /// <returns>True when it went below what got through just now, so that a queue must get shorter.</returns>
-    public bool Next(double through, bool full)
+    public bool Next(double through, bool full, bool queue)
     {
         var now = (through + _last) / 2; // one second alone jumps
         _last = through;
@@ -80,8 +81,9 @@ internal sealed class LearnedLimit(long limit)
             }
             else if (--_trying == 0)
             {
-                // No more gets through. A bit below that, the queue is here, where it can be shared.
-                _limit = Math.Clamp(now * 0.95, Lowest, _before);
+                // No more gets through. With a queue at the provider: a bit below that, so that the queue
+                // is here, where it can be shared. Without one it may be all that the VMs' plans allow.
+                _limit = queue ? Math.Clamp(now * 0.95, Lowest, _before) : _before;
                 IsFullAt(now);
                 return false;
             }
@@ -111,6 +113,9 @@ internal sealed class PingWatch
 
     /// <summary>All of the last few but one. In a full line every ping waits; on a phone network one or two are often slow.</summary>
     public bool Slow => Knows && _recent.Count == Few && _recent.Order().ElementAt(1) > _usual + Math.Max(50, _usual!.Value / 2);
+
+    /// <summary>Most of the last few took a little longer. Too little to call the line full by itself.</summary>
+    public bool Raised => Knows && _recent.Count == Few && _recent.Order().ElementAt(Few / 2) > _usual + Math.Max(5, _usual!.Value / 20);
 
     /// <param name="milliseconds">Null: no answer.</param>
     /// <param name="quiet">The VMs use little of the line, so this is how long it takes by itself.</param>
@@ -162,8 +167,8 @@ internal sealed class LineLearner(long down, long up)
             _lowered = 0;
         }
         var slow = _pings.Slow;
-        var downFollowed = Down.Next(down, slow && Fills(down, downUse));
-        var upFollowed = Up.Next(up, slow && Fills(up, upUse));
+        var downFollowed = Down.Next(down, slow && Fills(down, downUse), _pings.Raised);
+        var upFollowed = Up.Next(up, slow && Fills(up, upUse), _pings.Raised);
         if (downFollowed || upFollowed) _lowered++;
 
         // The one that is used more, or both. Who sends hardly anything doesn't fill a line.
