@@ -50,7 +50,7 @@ chmod +x decloud
 sudo mv decloud /usr/local/bin/
 
 # Verify installation
-decloud cli-version
+decloud version --cli
 ```
 
 ### From Source
@@ -336,17 +336,12 @@ VERBOSE=1 decloud test-api
 ### Utility Commands
 
 #### `decloud version`
-Show the version of the node agent on this node, such as `v2.2.95-rc1`. `decloud --version` does the same.
+Show the version of the node agent on this node and of this command line tool. `decloud --version` does the same.
 
 ```bash
-decloud version
-```
-
-#### `decloud cli-version`
-Show the version of this command line tool.
-
-```bash
-decloud cli-version
+decloud version               # both
+decloud version --node-agent  # only the node agent, such as v2.2.95-rc1
+decloud version --cli         # only the command line tool
 ```
 
 #### `decloud --help`
