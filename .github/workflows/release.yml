@@ -245,11 +245,12 @@ jobs:
           set -euo pipefail
           test -f cli/decloud
           test -f cli/cli-decloud-node
+          test -f cli/system-vms-check.py
           test -f decloud-relay-nat
           test -f install.sh
           test -f uninstall.sh
           # Reject CRLF line endings — would break bash parsing on Linux.
-          for f in cli/decloud cli/cli-decloud-node decloud-relay-nat install.sh uninstall.sh; do
+          for f in cli/decloud cli/cli-decloud-node cli/system-vms-check.py decloud-relay-nat install.sh uninstall.sh; do
             if grep -q $'\r' "$f"; then
               echo "::error::$f has CRLF line endings; convert to LF"
               exit 1

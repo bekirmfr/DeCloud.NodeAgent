@@ -40,6 +40,8 @@ jobs:
       # What can be checked without a graphics card. The rest is in src/gpu-proxy/lab.
       - name: GPU sharing, messages and guest libraries
         run: make -C DeCloud.NodeAgent/src/gpu-proxy test all-shims
+      - name: The check of the system VMs
+        run: python3 DeCloud.NodeAgent/tests/cli/test_system_vms_check.py
       - name: Install qemu-utils (FrozenDiskTests) and openssh-server (SftpUploadTests)
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends qemu-utils openssh-server
       - name: Unit tests
