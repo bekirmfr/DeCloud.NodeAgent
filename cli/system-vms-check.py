@@ -109,17 +109,24 @@ def read_log(text, since):
     return boots, starts, errors
 
 
-def soon_after(moment, causes):
-    return any(timedelta(0) <= moment - cause <= STARTING for cause in causes)
+def without_cause(starts, causes):
+    """The starts that don't belong to a cause. Each cause explains one: the first soon after it."""
+    causes, left = sorted(causes), []
+    for start in sorted(t for t in starts if t):
+        cause = next((c for c in causes if timedelta(0) <= start - c <= STARTING), None)
+        if cause is None:
+            left.append(start)
+        else:
+            causes.remove(cause)
+    return left
 
 
 def restarts(boots, starts, made, hosts):
     """The starts that nobody asked for: [(when, what)]."""
     # The VM's own clock can be a little behind the host's.
     causes = [t - timedelta(minutes=1) for t in [made, *hosts]]
-    events = [(t, "the VM started again by itself") for t in boots if t and not soon_after(t, causes)]
-    events += [(t, "its program stopped and started again") for t in starts if t and not soon_after(t, [b for b in boots if b] + causes)]
-    return events
+    return [(t, "the VM started again by itself") for t in without_cause(boots, causes)] + \
+        [(t, "its program stopped and started again") for t in without_cause(starts, [b for b in boots if b])]
 
 
 def why_replaced(reason):
@@ -159,16 +166,19 @@ def marked(ok, text):
 def row(label, facts, events):
     """One VM's line of the table, and what is wrong with it now."""
     health, memory = facts["health"] or {}, facts["inside"]
+    links = health.get("connectedPeers", health.get("peer_count"))  # without it, this is no answer of the VM
     warnings = [e for e in events if e[1]]
     problems = []
     if not facts["on"]:
         now = "off"
     elif facts["ready"] is None:
         now = "unknown"
-    elif not facts["ready"]:
-        now = "starting" if memory and memory[0] < STARTING else "fails checks"
+    elif facts["ready"] and links is not None and memory:
+        now = "works"
+    elif memory and memory[0] < STARTING:
+        now = "starting"
     else:
-        now = "works" if health and memory else "no answer"
+        now = "no answer" if facts["ready"] else "fails checks"
     if now != "works":
         problems.append({"off": "is off", "unknown": "can't be judged, because the node program doesn't answer",
                          "starting": "is still starting, look again in a few minutes", "fails checks": "fails its checks", "no answer": "doesn't answer"}[now])
@@ -182,14 +192,13 @@ def row(label, facts, events):
             problems.append("is short of memory")
         if memory[3]:
             problems.append(f"had to stop {memory[3]} program{'s' if memory[3] > 1 else ''} for lack of memory")
-    links = health.get("connectedPeers", health.get("peer_count", "-"))
     disk = "-"
     if health.get("capacityBytes"):
         full = health["usedBytes"] > FULL_DISK * health["capacityBytes"]
         disk = ("! " if full else "") + f"{gb(health['usedBytes'])} of {gb(health['capacityBytes'])} GB"
         if full:
             problems.append("is almost full")
-    return [label, marked(now == "works", now), steady, free, str(links), disk], problems
+    return [label, marked(now == "works", now), steady, free, "-" if links is None else str(links), disk], problems
 
 
 def table(rows):
