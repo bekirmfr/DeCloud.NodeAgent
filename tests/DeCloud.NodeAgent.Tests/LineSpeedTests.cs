@@ -32,6 +32,16 @@ public class LineSpeedTests
     }
 
     [Fact]
+    public void The_usual_ping_is_kept_over_a_restart()
+    {
+        var speed = Speed();
+        speed.Downloaded(20_000_000);
+        speed.Next(1000, 1000, 12);
+        speed.Save();
+        Assert.Contains("\"UsualPing\":12", File.ReadAllText(Path.Combine(_folder, "line-speed.json")));
+    }
+
+    [Fact]
     public void A_file_that_cant_be_read_is_no_reason_to_stop()
     {
         File.WriteAllText(Path.Combine(_folder, "line-speed.json"), "{ nonsense");

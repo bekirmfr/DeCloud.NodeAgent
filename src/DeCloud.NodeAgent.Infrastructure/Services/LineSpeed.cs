@@ -22,14 +22,16 @@ public sealed class LineSpeed
     private readonly ILogger<LineSpeed> _logger;
     private readonly LineLearner _learner;
     private (long?, long?) _tested;
-    private LearnedSpeed? _saved;
+    private Saved? _saved;
+
+    private sealed record Saved(long? DownloadBitsPerSecond, long? UploadBitsPerSecond, double? UsualPing);
 
     public LineSpeed(IOptions<LibvirtVmManagerOptions> options, ILogger<LineSpeed> logger)
     {
         _file = Path.Combine(options.Value.VmStoragePath, "line-speed.json");
         _logger = logger;
         _saved = Load();
-        _learner = new LineLearner(_saved?.DownloadBitsPerSecond ?? LearnedLimit.Unknown, _saved?.UploadBitsPerSecond ?? LearnedLimit.Unknown);
+        _learner = new LineLearner(_saved?.DownloadBitsPerSecond ?? LearnedLimit.Unknown, _saved?.UploadBitsPerSecond ?? LearnedLimit.Unknown, _saved?.UsualPing);
     }
 
     internal (long Down, long Up) Limits
@@ -42,7 +44,8 @@ public sealed class LineSpeed
     {
         get
         {
-            var (down, up) = Limits;
+            long down, up;
+            lock (_lock) (down, up) = (_learner.Down.Proven, _learner.Up.Proven);
             return new(down == LearnedLimit.Unknown ? null : down, up == LearnedLimit.Unknown ? null : up);
         }
     }
@@ -76,8 +79,11 @@ public sealed class LineSpeed
     /// <summary>Not for every small step.</summary>
     internal void Save()
     {
-        var now = Now;
-        if (Near(now.DownloadBitsPerSecond, _saved?.DownloadBitsPerSecond) && Near(now.UploadBitsPerSecond, _saved?.UploadBitsPerSecond)) return;
+        double? ping;
+        lock (_lock) ping = _learner.UsualPing;
+        var now = new Saved(Now.DownloadBitsPerSecond, Now.UploadBitsPerSecond, ping);
+        if (Near(now.DownloadBitsPerSecond, _saved?.DownloadBitsPerSecond) && Near(now.UploadBitsPerSecond, _saved?.UploadBitsPerSecond)
+            && (ping == _saved?.UsualPing || Math.Abs(ping - _saved?.UsualPing ?? 1000) < 5)) return;
         try
         {
             File.WriteAllText(_file, JsonSerializer.Serialize(now));
@@ -91,11 +97,11 @@ public sealed class LineSpeed
         static bool Near(long? a, long? b) => a == b || a is { } x && b is { } y && Math.Abs(x - y) < y / 10;
     }
 
-    private LearnedSpeed? Load()
+    private Saved? Load()
     {
         try
         {
-            return File.Exists(_file) ? JsonSerializer.Deserialize<LearnedSpeed>(File.ReadAllText(_file)) : null;
+            return File.Exists(_file) ? JsonSerializer.Deserialize<Saved>(File.ReadAllText(_file)) : null;
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {

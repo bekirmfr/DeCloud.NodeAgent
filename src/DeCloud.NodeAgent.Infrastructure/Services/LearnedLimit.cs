@@ -33,6 +33,9 @@ internal sealed class LearnedLimit(long limit)
 
     public long Limit => (long)_limit;
 
+    /// <summary>Without the step that it is only trying now.</summary>
+    public long Proven => (long)(_trying > 0 ? _before : _limit);
+
     /// <summary>What a test showed to be possible. It may have been slower than the line, so it never lowers the limit.</summary>
     public void AtLeast(long speed)
     {
@@ -102,11 +105,13 @@ internal sealed class LearnedLimit(long limit)
 }
 
 /// <summary>Whether pings take clearly longer than usual on this line, near or far.</summary>
-internal sealed class PingWatch
+internal sealed class PingWatch(double? usual = null)
 {
     private const int Few = 5;
     private readonly Queue<double> _recent = new();
-    private double? _usual;
+    private double? _usual = usual;
+
+    public double? Usual => _usual;
 
     /// <summary>False without any answer lately: then nobody can tell whether the line is full.</summary>
     public bool Knows => _recent.Any(double.IsFinite);
@@ -137,16 +142,18 @@ internal sealed class PingWatch
 }
 
 /// <summary>Both directions of the line. Pings tell that it is full, not in which direction.</summary>
-internal sealed class LineLearner(long down, long up)
+/// <param name="usualPing">From before a restart: on a line that is full at the start, slow pings would look usual.</param>
+internal sealed class LineLearner(long down, long up, double? usualPing = null)
 {
     /// <summary>So many times down without a shorter queue: it isn't the VMs' queue.</summary>
     private const int Useless = 3;
 
-    private readonly PingWatch _pings = new();
+    private readonly PingWatch _pings = new(usualPing);
     private int _lowered;
 
     public LearnedLimit Down { get; } = new(down);
     public LearnedLimit Up { get; } = new(up);
+    public double? UsualPing => _pings.Usual;
 
     /// <summary>Once a second.</summary>
     /// <param name="down">Bits that the VMs got in it, and <paramref name="up"/> that they sent.</param>

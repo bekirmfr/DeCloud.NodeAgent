@@ -8,15 +8,18 @@ namespace DeCloud.NodeAgent.Tests;
 public class LearnedLimitTests(ITestOutputHelper output)
 {
     /// <summary>A line with a queue at the provider, as deep as <c>QueueMs</c>, and VMs that want <c>Wanted</c> Mbps.</summary>
-    private sealed class Line(double mbps, double startMbps)
+    private sealed class Line(double mbps, double startMbps, double? usualPing = null)
     {
         public double Mbps = mbps, Wanted = 1000, PingMs = 180, Jitter = 5, QueueMs = 300, Others;
-        private readonly LineLearner _learner = new((long)(startMbps * 1e6), 10_000_000);
+        private readonly LineLearner _learner = new((long)(startMbps * 1e6), 10_000_000, usualPing);
         public LearnedLimit Limit => _learner.Down;
         private readonly Random _random = new(1);
         private double _sending, _waiting;
         public double Through { get; private set; }
         public double WaitingMs => _waiting / Mbps * 1000;
+
+        /// <summary>Downloads are running and the queue is full already.</summary>
+        public void Fill() => (_sending, _waiting) = (Mbps * 1.05, QueueMs / 1000 * Mbps);
 
         public void Second()
         {
@@ -140,6 +143,40 @@ public class LearnedLimitTests(ITestOutputHelper output)
         Say("short queue", then);
         Assert.InRange(then.Limit, 50, 57.5);
         Assert.InRange(then.Waiting, 0, 5);
+    }
+
+    /// <summary>Found in the lab: the node's program started again on a full line and took its slow pings for usual.</summary>
+    [Fact]
+    public void After_a_restart_on_a_full_line_it_still_knows_how_fast_pings_are()
+    {
+        var line = new Line(57.5, 61.7, usualPing: 1) { PingMs = 1, QueueMs = 105, Jitter = 1 };
+        line.Fill();
+        line.Average(30);
+        var then = line.Average(300);
+        Say("after a restart", then);
+        Assert.InRange(then.Waiting, 0, 20);
+        Assert.InRange(then.Through, 57.5 * 0.85, 57.5);
+    }
+
+    /// <summary>What was saved may be from another line, a nearer one.</summary>
+    [Fact]
+    public void Another_line_after_a_restart_is_not_taken_for_a_full_one_for_long()
+    {
+        var line = new Line(60, 50, usualPing: 1) { PingMs = 180 };
+        line.Average(120);
+        var then = line.Average(300);
+        Say("another line after a restart", then);
+        Assert.InRange(then.Through, 51, 60);
+    }
+
+    [Fact]
+    public void A_step_that_it_only_tries_is_not_what_it_learned()
+    {
+        var limit = new LearnedLimit(54_000_000);
+        limit.Next(53_000_000, full: false, queue: false);
+        limit.Next(53_000_000, full: false, queue: false);
+        Assert.True(limit.Limit > 54_000_000);
+        Assert.Equal(54_000_000, limit.Proven);
     }
 
     [Fact]
