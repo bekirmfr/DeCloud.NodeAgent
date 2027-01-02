@@ -73,11 +73,16 @@ internal sealed class LearnedLimit(long limit)
                 _step = Math.Min(_step * 1.5, faster ? Largest : Careful);
                 if (faster) _times = 0;
             }
+            else if (now < _before * 0.9)
+            {
+                // The VMs want less than before. That says nothing about the line.
+                (_limit, _trying) = (_before, 0);
+            }
             else if (--_trying == 0)
             {
                 // No more gets through. A bit below that, the queue is here, where it can be shared.
-                _limit = Math.Max(Lowest, _before * 0.95);
-                IsFullAt(_before);
+                _limit = Math.Clamp(now * 0.95, Lowest, _before);
+                IsFullAt(now);
                 return false;
             }
         }

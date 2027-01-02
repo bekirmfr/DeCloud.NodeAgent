@@ -103,6 +103,19 @@ public class LearnedLimitTests(ITestOutputHelper output)
         Assert.InRange(above, 0, 8); // 11 with long steps and short rests
     }
 
+    /// <summary>Found in the lab: each download that ended during a try took 5% away.</summary>
+    [Fact]
+    public void A_download_that_ends_says_nothing_about_the_line()
+    {
+        var limit = new LearnedLimit(54_000_000);
+        for (var download = 0; download < 10; download++)
+        {
+            while (limit.Limit <= 54_000_000) limit.Next(53_000_000, full: false);
+            for (var s = 0; s < 30; s++) limit.Next(1_000_000, full: false);
+            Assert.Equal(54_000_000, limit.Limit);
+        }
+    }
+
     [Fact]
     public void Quiet_vms_change_nothing()
     {
