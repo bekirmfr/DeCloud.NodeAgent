@@ -235,7 +235,7 @@ public sealed class UnknownVmStateTests : IAsyncLifetime
             new SystemVmUpdater(duties.Object, Mock.Of<ISystemVmService>(), vms.Object,
                 Mock.Of<IArtifactCacheService>(), Mock.Of<IImageManager>(), Mock.Of<IQmpClient>(), _commands.Object,
                 Options.Create(new LibvirtVmManagerOptions()), NullLogger<SystemVmUpdater>.Instance),
-            NullLogger<SystemVmReconciler>.Instance);
+            new StartupRepair(), NullLogger<SystemVmReconciler>.Instance);
 
         await reconciler.RunCycleAsync(default);
 

@@ -336,14 +336,15 @@ builder.Services.AddHostedService<DiskLimitStarter>();
 
 // Restart any system VMs (Relay, DHT, BlockStore) that are shut off after a node restart.
 // Must run after VmManagerInitializationService so the VM list is populated.
+builder.Services.AddSingleton<StartupRepair>();
 builder.Services.AddHostedService<SystemVmWatchdogService>();
 
 // =====================================================
 // system vm reconciler (node-side matrix — p6)
 // runs create / delete decisions every 30 s using the
 // (intent, reality, pending) matrix from system_vm_resilience_design.md.
-// must run after systemvmwatchdogservice so virbr0 is active before
-// the first create is dispatched.
+// waits for the startup repair of systemvmwatchdogservice: virbr0 is active
+// then, and the vms that can start have started.
 // =====================================================
 builder.Services.AddSingleton<IIntentComputation, IntentComputation>();
 builder.Services.AddSingleton<IOutstandingCommands, OutstandingCommands>();
