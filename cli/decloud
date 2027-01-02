@@ -2486,7 +2486,7 @@ cmd_evaluate() {
         fi
 
         echo ""
-        echo -e "${BOLD}Network speed, measured by the orchestrator:${NC}"
+        echo -e "${BOLD}Network speed to the orchestrator's server, measured there:${NC}"
         if echo "$result" | jq -e '.networkSpeed' >/dev/null; then
             echo "$result" | jq -r '.networkSpeed | def mbps: . / 100000 | round / 10;
                 "  Download:         \(.downloadBitsPerSecond | mbps) Mbps", "  Upload:           \(.uploadBitsPerSecond | mbps) Mbps"'
