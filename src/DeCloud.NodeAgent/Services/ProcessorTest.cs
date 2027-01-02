@@ -29,6 +29,11 @@ public sealed class ProcessorTest(HttpClient http, ILogger<ProcessorTest> logger
             while (step.Result == null)
             {
                 var states = await WorkAsync(step, timer.Token);
+                // This small message stops the clock, so the answers don't count as work on a slow line.
+                using (var done = await SendAsync(new Uri(orchestrator, $"{Path}/{step.TestId}/done"), login,
+                    new ProcessorTestDone(ProcessorWork.Fingerprint(states)), timer.Token))
+                    // An older orchestrator doesn't know it, and stops the clock at the answers.
+                    if (done.StatusCode != HttpStatusCode.NotFound) Check(done);
                 step = await AskAsync(new Uri(orchestrator, $"{Path}/{step.TestId}/next"), login,
                     new ProcessorTestAnswer([.. states]), timer.Token);
             }
@@ -67,11 +72,21 @@ public sealed class ProcessorTest(HttpClient http, ILogger<ProcessorTest> logger
 
     private async Task<ProcessorTestStep> AskAsync(Uri to, AuthenticationHeaderValue? login, object body, CancellationToken ct)
     {
+        using var answer = await SendAsync(to, login, body, ct);
+        Check(answer);
+        return (await answer.Content.ReadFromJsonAsync<ProcessorTestStep>(ct))!;
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(Uri to, AuthenticationHeaderValue? login, object body, CancellationToken ct)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Post, to) { Content = JsonContent.Create(body, body.GetType()) };
         request.Headers.Authorization = login;
-        using var answer = await http.SendAsync(request, ct);
+        return await http.SendAsync(request, ct);
+    }
+
+    private static void Check(HttpResponseMessage answer)
+    {
         if (!answer.IsSuccessStatusCode)
             throw new HttpRequestException($"the orchestrator answered {(int)answer.StatusCode}", null, answer.StatusCode);
-        return (await answer.Content.ReadFromJsonAsync<ProcessorTestStep>(ct))!;
     }
 }
