@@ -189,6 +189,8 @@ public class VmInstance
     public VmLinesReport? Lines { get; set; }
     /// <summary>How far the VM's upgrade was when last looked at. Not persisted: the VM itself keeps it.</summary>
     public VmUpgradeReport? Upgrade { get; set; }
+    /// <summary>How much of the disk is here while it is built from a snapshot or a copy. Not persisted.</summary>
+    public DiskBuildReport? DiskBuild { get; set; }
     /// <summary>
     /// A second VM of a system VM's role, only during an update: the new one until it takes
     /// over, then the old one until the new one has proved healthy. It doesn't count as the

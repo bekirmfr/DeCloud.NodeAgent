@@ -36,6 +36,8 @@ public sealed class SimOptions
     public int FirstSyncSeconds { get; set; } = 30;
     /// <summary>Invented peers that the DHT names for every block, on top of the other nodes.</summary>
     public int BlockCopies { get; set; } = 5;
+    /// <summary>Time until a new VM has its disk from a snapshot: longer than from one heartbeat to the next.</summary>
+    public int DiskBuildSeconds { get; set; } = 25;
     /// <summary>Time a block store that replaced an earlier one stays empty before it has all blocks again.</summary>
     public int RefillSeconds { get; set; } = 60;
 
